@@ -243,6 +243,71 @@ local function same_values(a, b)
     return true
 end
 
+local function juce_xml(item)
+    if not item or item.tag ~= "data" then return end
+    local bytes = decode64(item.value)
+    if not bytes or #bytes < 8 or bytes:sub(1, 4) ~= "VC2!" then return end
+    local length = string.unpack("<I4", bytes, 5)
+    if length == 0 or length > #bytes - 8 then return end
+    if bytes:sub(9 + length):find("[^%z]") then return end
+    local xml = bytes:sub(9, 8 + length)
+    -- Only pass standalone state documents to the XML canonicalizer.
+    if xml:find("<!DOCTYPE", 1, true) or xml:find("<!ENTITY", 1, true) then return end
+    return xml
+end
+
+local function canonical_xml(xml)
+    local path = os.tmpname()
+    local file = io.open(path, "wb")
+    if not file then return end
+    local written = file:write(xml)
+    file:close()
+    local result
+    if written then
+        local quoted = "'" .. path:gsub("'", "'\\''") .. "'"
+        local called, process = pcall(io.popen, "/usr/bin/xmllint --nonet --c14n " .. quoted .. " 2>/dev/null", "r")
+        if called and process then
+            local output = process:read("*a")
+            if process:close() and output ~= "" then result = output end
+        end
+    end
+    os.remove(path)
+    return result
+end
+
+local function same_juce_state(expected, actual)
+    if same_values(expected, actual) then return true end
+    local a, b = juce_xml(expected), juce_xml(actual)
+    if not a or not b then return false end
+    if a == b then return true end
+    local canonical = canonical_xml(a)
+    return canonical ~= nil and canonical == canonical_xml(b)
+end
+
+local function same_au_state(expected, actual)
+    for key, value in pairs(expected) do
+        if key == "jucePluginState" then
+            if not same_juce_state(value, actual[key]) then return false end
+        elseif not same_values(value, actual[key]) then
+            return false
+        end
+    end
+    for key in pairs(actual) do
+        if expected[key] == nil then return false end
+    end
+    return true
+end
+
+local function save_au_comparison(expected, actual, guid)
+    if not r.GetResourcePath then return end
+    local path = r.GetResourcePath() .. "/YodoPluginWrap-AU-" .. guid:sub(2, -2) .. ".txt"
+    local file = io.open(path, "wb")
+    if not file then return end
+    local written = file:write("Exported AU preset:\n", expected, "\nREAPER AU read-back:\n", actual)
+    local closed = file:close()
+    if written and closed then return path end
+end
+
 local function load_au_state(track, guid, fresh_guid, path)
     local xml = preset_xml(path)
     if not xml then return false, "The exported AU preset could not be read or converted to XML." end
@@ -273,20 +338,24 @@ local function load_au_state(track, guid, fresh_guid, path)
 
     -- The host can rename the current preset without changing its saved settings.
     plist.name, loaded.plist.name = nil, nil
-    if not same_values(plist, loaded.plist) then
+    if not same_au_state(plist, loaded.plist) then
         block.plist.name = nil
         local details = same_values(block.plist, loaded.plist)
             and "The fresh AU returned its previous settings."
             or "The fresh AU returned different settings."
         local keys = {}
         for key in pairs(plist) do
-            if not same_values(plist[key], loaded.plist[key]) then keys[#keys + 1] = key end
+            local equal = key == "jucePluginState" and same_juce_state(plist[key], loaded.plist[key])
+                          or same_values(plist[key], loaded.plist[key])
+            if not equal then keys[#keys + 1] = key end
         end
         for key in pairs(loaded.plist) do
             if plist[key] == nil then keys[#keys + 1] = key end
         end
         table.sort(keys)
-        return false, details .. " Different preset fields: " .. table.concat(keys, ", ") .. "."
+        local diagnostic = save_au_comparison(xml, loaded.xml, fresh_guid)
+        local suffix = diagnostic and "\n\nPreset comparison saved to:\n" .. diagnostic or ""
+        return false, details .. " Different preset fields: " .. table.concat(keys, ", ") .. "." .. suffix
     end
     return true
 end

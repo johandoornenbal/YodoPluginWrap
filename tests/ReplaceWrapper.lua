@@ -51,13 +51,35 @@ local reserialized = [=[  6QMAAAAAAAACAAAAAQAAAAAAAAACAAAAAAAAAAIAAAABAAAAAAAAAA
   AAAAAAAA
 ]=]
 
+local expected_juce = "VkMyIRQAAAA8U0VUVElOR1MgZ2Fpbj0iMiIvPgA="
+local juce_equivalent = [=[  6QMAAAAAAAACAAAAAQAAAAAAAAACAAAAAAAAAAIAAAABAAAAAAAAAAIAAAAAAAAAWgIAADw/eG1sIHZlcnNpb249IjEuMCIgZW5jb2Rpbmc9IlVURi04Ij8+CjwhRE9D
+  VFlQRSBwbGlzdCBQVUJMSUMgIi0vL0FwcGxlLy9EVEQgUExJU1QgMS4wLy9FTiIgImh0dHA6Ly93d3cuYXBwbGUuY29tL0RURHMvUHJvcGVydHlMaXN0LTEuMC5kdGQi
+  Pgo8cGxpc3QgdmVyc2lvbj0iMS4wIj4KPGRpY3Q+Cgk8a2V5PmRhdGE8L2tleT4KCTxkYXRhPgoJQUFBQUFBQUFBQUFBQUFBQ0FBQUFBRVEwMFlFQUFBQUJOZ0FBQUE9
+  PQoJPC9kYXRhPgoJPGtleT5qdWNlUGx1Z2luU3RhdGU8L2tleT4KCTxkYXRhPgoJVmtNeUlSUUFBQUE4VTBWVVZFbE9SMU1nWjJGcGJqMGlNaUl2UGdBQUFBQUEKCTwv
+  ZGF0YT4KCTxrZXk+bWFudWZhY3R1cmVyPC9rZXk+Cgk8aW50ZWdlcj4xNjM0NzU4NzY0PC9pbnRlZ2VyPgoJPGtleT5uYW1lPC9rZXk+Cgk8c3RyaW5nPldpbm5pbmcg
+  cHJlc2V0PC9zdHJpbmc+Cgk8a2V5PnN1YnR5cGU8L2tleT4KCTxpbnRlZ2VyPjE4MTkzMDQzMDc8L2ludGVnZXI+Cgk8a2V5PnR5cGU8L2tleT4KCTxpbnRlZ2VyPjE2
+  MzUwODM4OTY8L2ludGVnZXI+Cgk8a2V5PnZlcnNpb248L2tleT4KCTxpbnRlZ2VyPjA8L2ludGVnZXI+CjwvZGljdD4KPC9wbGlzdD4KAQAAAAAAAAAAAA==
+]=]
+local juce_changed = [=[  6QMAAAAAAAACAAAAAQAAAAAAAAACAAAAAAAAAAIAAAABAAAAAAAAAAIAAAAAAAAAWgIAADw/eG1sIHZlcnNpb249IjEuMCIgZW5jb2Rpbmc9IlVURi04Ij8+CjwhRE9D
+  VFlQRSBwbGlzdCBQVUJMSUMgIi0vL0FwcGxlLy9EVEQgUExJU1QgMS4wLy9FTiIgImh0dHA6Ly93d3cuYXBwbGUuY29tL0RURHMvUHJvcGVydHlMaXN0LTEuMC5kdGQi
+  Pgo8cGxpc3QgdmVyc2lvbj0iMS4wIj4KPGRpY3Q+Cgk8a2V5PmRhdGE8L2tleT4KCTxkYXRhPgoJQUFBQUFBQUFBQUFBQUFBQ0FBQUFBRVEwMFlFQUFBQUJOZ0FBQUE9
+  PQoJPC9kYXRhPgoJPGtleT5qdWNlUGx1Z2luU3RhdGU8L2tleT4KCTxkYXRhPgoJVmtNeUlSUUFBQUE4VTBWVVZFbE9SMU1nWjJGcGJqMGlNeUl2UGdBQUFBQUEKCTwv
+  ZGF0YT4KCTxrZXk+bWFudWZhY3R1cmVyPC9rZXk+Cgk8aW50ZWdlcj4xNjM0NzU4NzY0PC9pbnRlZ2VyPgoJPGtleT5uYW1lPC9rZXk+Cgk8c3RyaW5nPldpbm5pbmcg
+  cHJlc2V0PC9zdHJpbmc+Cgk8a2V5PnN1YnR5cGU8L2tleT4KCTxpbnRlZ2VyPjE4MTkzMDQzMDc8L2ludGVnZXI+Cgk8a2V5PnR5cGU8L2tleT4KCTxpbnRlZ2VyPjE2
+  MzUwODM4OTY8L2ludGVnZXI+Cgk8a2V5PnZlcnNpb248L2tleT4KCTxpbnRlZ2VyPjA8L2ludGVnZXI+CjwvZGljdD4KPC9wbGlzdD4KAQAAAAAAAAAAAA==
+]=]
+
 local function run(load_succeeds, identifier, input, rejected, au, from_button, chunk_result)
     local test_path = path
     local replacement_name = replacement.name
     if au then
         test_path = path .. ".aupreset"
         local preset = assert(io.open(test_path, "wb"))
-        preset:write(chunk_result == "mismatch" and winning_au:gsub("1634758764", "1634758765") or winning_au)
+        local xml = chunk_result == "mismatch" and winning_au:gsub("1634758764", "1634758765") or winning_au
+        if chunk_result == "juce-equivalent" or chunk_result == "juce-changed" then
+            xml = xml:gsub("</dict>", "<key>jucePluginState</key><data>" .. expected_juce .. "</data></dict>")
+        end
+        preset:write(xml)
         preset:close()
         replacement_name = "AU: Fixture (Example)"
     end
@@ -97,9 +119,14 @@ local function run(load_succeeds, identifier, input, rejected, au, from_button, 
             replacement.guid = fresh_guid
             au_chunk = original_chunk:gsub("FXID replacement", "FXID " .. fresh_guid)
             if chunk_result == "accept" then au_chunk = revised end
-            if chunk_result == "reserialized" then
+            local readback = ({
+                reserialized = reserialized,
+                ["juce-equivalent"] = juce_equivalent,
+                ["juce-changed"] = juce_changed,
+            })[chunk_result]
+            if readback then
                 au_chunk = au_chunk:gsub("(<AU[^\n]*\n).-(\n>\n)", function(header, suffix)
-                    return header .. reserialized:gsub("\n$", "") .. suffix
+                    return header .. readback:gsub("\n$", "") .. suffix
                 end)
             end
             return true
@@ -155,13 +182,14 @@ local function run(load_succeeds, identifier, input, rejected, au, from_button, 
     assert(written == (au == true and not load_succeeds and chunk_result ~= "mismatch"))
     if rejected then
         assert(chain[2] == wrapper and wrapper.enabled)
-    elseif load_succeeds or chunk_result == "accept" or chunk_result == "reserialized" then
+    elseif load_succeeds or chunk_result == "accept" or chunk_result == "reserialized" or chunk_result == "juce-equivalent" then
         assert(chain[2] == replacement and replacement.enabled and replacement.wet == 0.75)
     else
         assert(chain[2] == wrapper and wrapper.enabled and messages[#messages]:lower():find("wrapper was kept"))
         if au then
             local reason = chunk_result == "reject" and "REAPER rejected the updated track state."
                 or chunk_result == "mismatch" and "The exported preset belongs to a different AU component."
+                or chunk_result == "juce-changed" and "Different preset fields: jucePluginState."
                 or "The fresh AU returned its previous settings. Different preset fields: data."
             assert(messages[#messages]:find(reason, 1, true))
         end
@@ -181,6 +209,8 @@ local ok, failure = pcall(function()
     run(false, "Fixture.component", nil, false, true, true)
     run(false, "Fixture.component", nil, false, true, true, "accept")
     run(false, "Fixture.component", nil, false, true, true, "reserialized")
+    run(false, "Fixture.component", nil, false, true, true, "juce-equivalent")
+    run(false, "Fixture.component", nil, false, true, true, "juce-changed")
     run(false, "Fixture.component", nil, false, true, true, "reject")
     run(false, "Fixture.component", nil, false, true, true, "mismatch")
 end)
