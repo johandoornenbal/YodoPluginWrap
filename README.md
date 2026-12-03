@@ -19,11 +19,13 @@ To install a bundle downloaded from the repository’s GitHub Actions build, ext
 
 ## Load an effect and save two settings
 
-1. Click **Browse Effects** and choose an effect under **VST3** or **AudioUnit**. Use **Browse VST3 Folder...** for a VST3 installed outside the standard directories. The hosted editor appears on the left. Resize the wrapper or scroll if the editor is larger than the available space.
+1. Click **Browse Effects** and type a plugin name, company or category to filter the results. Use **All categories** to narrow the list and double-click an effect or press Enter to load it. Use **Browse VST3 Folder...** for a VST3 installed outside the standard directories. The hosted editor appears on the left. Resize the wrapper or scroll if the editor is larger than the available space.
 2. Dial in the first settings and click **Save A**. Adjust the effect for the alternative and click **Save B**.
 3. Click **A** or **B** to recall that snapshot. To keep subsequent edits, click the corresponding **Save** button again. Loading another effect starts a new pair of slots.
 
 REAPER saves the effect identity, its current state, both snapshots, the measured loudness for each slot, and the comparison preferences with the project. The same effect must be installed when you re-open the project. If loading fails, the wrapper preserves the saved state. Restore the effect installation and reopen the project to recover it.
+
+The browser reads REAPER's FX category and developer tags from its standard resource directory (on macOS, `~/Library/Application Support/REAPER`). VST3 bundle metadata and the Audio Unit registry supply names and companies when available, and VST3 bundle categories fill in where REAPER has no category. Older VST3s with no metadata or REAPER cache entry appear under their bundle name. REAPER's separate custom FX folders are outside this integration.
 
 ## Match loudness
 

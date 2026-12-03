@@ -1,4 +1,5 @@
 #include "Processor.h"
+#include "EffectCatalog.h"
 
 namespace
 {
@@ -7,7 +8,7 @@ const juce::Colour panel{0xff242928};
 const juce::Colour gold{0xffe6b461};
 const juce::Colour cream{0xfff3ead6};
 
-class WrapEditor final : public juce::AudioProcessorEditor, private juce::Timer
+class WrapEditor final : public juce::AudioProcessorEditor, private juce::Timer, private juce::ListBoxModel
 {
 public:
     explicit WrapEditor(WrapProcessor& processor)
@@ -15,7 +16,31 @@ public:
     {
         addAndMakeVisible(viewport);
         viewport.setScrollBarsShown(true, true);
-        configure(browse, "Browse Effects", [this] { browseEffects({}); });
+        configure(browse, "Browse Effects", [this]
+        {
+            if (browser.isVisible())
+                showBrowser(false);
+            else
+                browseEffects({});
+        });
+        browser.addAndMakeVisible(search);
+        browser.addAndMakeVisible(category);
+        browser.addAndMakeVisible(results);
+        browser.addAndMakeVisible(browserStatus);
+        browser.addAndMakeVisible(loadEffect);
+        addChildComponent(browser);
+        search.setTextToShowWhenEmpty("Search by name, company or category", cream.withAlpha(0.65f));
+        search.setColour(juce::TextEditor::backgroundColourId, panel);
+        search.setColour(juce::TextEditor::textColourId, cream);
+        search.onTextChange = [this] { filterEffects(); };
+        search.onReturnKey = [this] { loadSelectedEffect(); };
+        search.onEscapeKey = [this] { showBrowser(false); };
+        category.onChange = [this] { filterEffects(); };
+        results.setModel(this);
+        results.setRowHeight(44);
+        results.setColour(juce::ListBox::backgroundColourId, background);
+        browserStatus.setColour(juce::Label::textColourId, cream);
+        loadEffect.onClick = [this] { loadSelectedEffect(); };
         configure(folder, "Browse VST3 Folder...", [this] { chooseFolder(); });
         configure(saveA, "Save A", [this] { wrap.save(0); });
         configure(saveB, "Save B", [this] { wrap.save(1); });
@@ -28,6 +53,7 @@ public:
         configure(original, "Listen to Original", [this] { wrap.toggleOriginal(); });
         configure(blind, "Blind Compare", [this]
         {
+            showBrowser(false);
             wrap.beginBlind();
             refresh();
         });
@@ -55,6 +81,7 @@ public:
     ~WrapEditor() override
     {
         stopTimer();
+        results.setModel(nullptr);
         closeNativeEditor();
     }
 
@@ -74,6 +101,16 @@ public:
         auto sidebar = body.removeFromRight(sidebarWidth).reduced(16);
         viewport.setBounds(body);
         empty.setBounds(body);
+        browser.setBounds(body);
+        auto catalog = browser.getLocalBounds().reduced(16);
+        auto filters = catalog.removeFromTop(34);
+        category.setBounds(filters.removeFromRight(160));
+        search.setBounds(filters.withTrimmedRight(8));
+        catalog.removeFromTop(8);
+        auto footer = catalog.removeFromBottom(34);
+        loadEffect.setBounds(footer.removeFromRight(110).reduced(0, 3));
+        browserStatus.setBounds(footer);
+        results.setBounds(catalog);
 
         title.setBounds(sidebar.removeFromTop(34));
         layoutRow(sidebar, browse);
@@ -161,10 +198,13 @@ private:
         }
 
         for (juce::Component* component : std::initializer_list<juce::Component*>{
-                 &viewport, &title, &browse, &folder, &saveA, &saveB, &slotA, &slotB,
+                 &title, &browse, &folder, &saveA, &saveB, &slotA, &slotB,
                  &learnA, &learnB, &finish, &levels, &match, &original, &blind, &status })
             component->setVisible(!view.blind);
-        empty.setVisible(!view.blind && !view.loaded);
+        if (view.blind && browser.isVisible())
+            showBrowser(false);
+        viewport.setVisible(!view.blind && !browser.isVisible());
+        empty.setVisible(!view.blind && !browser.isVisible() && !view.loaded);
         for (auto* button : { &one, &two, &reveal })
             button->setVisible(view.blind);
 
@@ -207,56 +247,104 @@ private:
             });
     }
 
-    struct Entry
+    void showBrowser(bool visible)
     {
-        juce::AudioPluginFormat* format;
-        juce::String identifier, name;
-    };
+        browser.setVisible(visible);
+        browse.setButtonText(visible ? "Close Browser" : "Browse Effects");
+        refresh();
+    }
 
     void browseEffects(const juce::File& customFolder)
     {
-        juce::PopupMenu menu;
-        std::vector<Entry> entries;
-        for (auto* format : wrap.formats().getFormats())
-        {
-            if (customFolder != juce::File{} && format->getName() != "VST3")
-                continue;
-            const auto paths = customFolder == juce::File{} ? format->getDefaultLocationsToSearch()
-                                                           : juce::FileSearchPath(customFolder.getFullPathName());
-            auto found = format->searchPathsForPlugins(paths, true, true);
-            found.removeDuplicates(false);
-            std::vector<Entry> group;
-            for (const auto& identifier : found)
-            {
-                auto name = format->getNameOfPluginFromIdentifier(identifier);
-                if (name != JucePlugin_Name)
-                    group.push_back({ format, identifier, name });
-            }
-            std::sort(group.begin(), group.end(), [](const Entry& first, const Entry& second)
-            {
-                return first.name.compareNatural(second.name) < 0;
-            });
-            juce::PopupMenu options;
-            for (auto& entry : group)
-            {
-                entries.push_back(std::move(entry));
-                options.addItem(static_cast<int>(entries.size()), entries.back().name);
-            }
-            menu.addSubMenu(format->getName(), options, !group.empty());
-        }
-        if (entries.empty())
-            menu.addItem(-1, "No installed effects found", false);
-
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&browse),
-            [safe = juce::Component::SafePointer<WrapEditor>(this), entries = std::move(entries)](int id)
-            {
-                if (safe && id > 0)
-                    safe->pickEffect(entries[static_cast<size_t>(id - 1)]);
-            });
+        const auto home = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+#if JUCE_MAC
+        const auto resourcePath = home.getChildFile("Library/Application Support/REAPER");
+#else
+        const auto resourcePath = home.getChildFile(".config/REAPER");
+#endif
+        entries = effects::discover(wrap.formats(), customFolder, resourcePath);
+        juce::StringArray categories;
+        for (const auto& entry : entries)
+            categories.addArray(entry.categories);
+        categories.removeDuplicates(true);
+        categories.sort(true);
+        category.clear(juce::dontSendNotification);
+        category.addItem("All categories", 1);
+        category.addItemList(categories, 2);
+        category.setSelectedId(1, juce::dontSendNotification);
+        search.clear();
+        filterEffects();
+        showBrowser(true);
+        search.grabKeyboardFocus();
     }
 
-    void pickEffect(const Entry& entry)
+    void filterEffects()
     {
+        auto words = juce::StringArray::fromTokens(search.getText().trim(), false);
+        words.removeEmptyStrings();
+        rows.clear();
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            const auto& entry = entries[i];
+            if ((category.getSelectedId() <= 1 || entry.categories.contains(category.getText(), true))
+                && effects::matches(entry, words))
+                rows.push_back(i);
+        }
+        results.deselectAllRows();
+        results.updateContent();
+        if (!rows.empty())
+            results.selectRow(0, true);
+        loadEffect.setEnabled(!rows.empty());
+        browserStatus.setText(rows.empty() ? (entries.empty() ? "No effects found" : "No matching effects")
+                                           : juce::String(static_cast<int>(rows.size())) + " effects",
+                              juce::dontSendNotification);
+        results.repaint();
+    }
+
+    int getNumRows() override { return static_cast<int>(rows.size()); }
+
+    void paintListBoxItem(int row, juce::Graphics& graphics, int width, int height, bool selected) override
+    {
+        if (!juce::isPositiveAndBelow(row, getNumRows()))
+            return;
+        const auto& entry = entries[rows[static_cast<size_t>(row)]];
+        graphics.fillAll(selected ? panel.brighter(0.15f) : panel);
+        auto area = juce::Rectangle<int>(0, 0, width, height).reduced(9, 3);
+        graphics.setColour(selected ? gold : cream);
+        graphics.setFont(juce::FontOptions(15.0f));
+        graphics.drawFittedText(entry.name, area.removeFromTop(20), juce::Justification::centredLeft, 1);
+        juce::StringArray details { entry.format->getName(), entry.company, entry.categories.joinIntoString(", ") };
+        details.removeEmptyStrings();
+        graphics.setColour(cream.withAlpha(0.75f));
+        graphics.setFont(juce::FontOptions(12.0f));
+        graphics.drawFittedText(details.joinIntoString("  |  "), area, juce::Justification::centredLeft, 1);
+    }
+
+    void listBoxItemDoubleClicked(int row, const juce::MouseEvent&) override { loadEffectAt(row); }
+    void returnKeyPressed(int row) override { loadEffectAt(row); }
+    void deleteKeyPressed(int) override {}
+
+    void loadSelectedEffect() { loadEffectAt(results.getSelectedRow()); }
+
+    void loadEffectAt(int row)
+    {
+        if (juce::isPositiveAndBelow(row, getNumRows()) && !wrap.view().loading && !wrap.view().blind)
+            pickEffect(entries[rows[static_cast<size_t>(row)]]);
+    }
+
+    void pickEffect(const effects::Entry& entry)
+    {
+        if (entry.format->getName() == "AudioUnit")
+        {
+            juce::PluginDescription description;
+            description.name = entry.name;
+            description.manufacturerName = entry.company;
+            description.pluginFormatName = entry.format->getName();
+            description.fileOrIdentifier = entry.identifier;
+            showBrowser(false);
+            wrap.load(description);
+            return;
+        }
         juce::OwnedArray<juce::PluginDescription> discovered;
         entry.format->findAllTypesForFile(discovered, entry.identifier);
         std::vector<juce::PluginDescription> effects;
@@ -269,9 +357,14 @@ private:
                 "This file did not expose a compatible audio effect.");
             return;
         }
-        if (effects.size() == 1)
+        const auto match = std::find_if(effects.begin(), effects.end(), [&entry](const auto& effect)
         {
-            wrap.load(effects.front());
+            return effect.name == entry.name;
+        });
+        if (effects.size() == 1 || match != effects.end())
+        {
+            showBrowser(false);
+            wrap.load(match == effects.end() ? effects.front() : *match);
             return;
         }
         juce::PopupMenu menu;
@@ -280,8 +373,11 @@ private:
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&browse),
             [safe = juce::Component::SafePointer<WrapEditor>(this), effects = std::move(effects)](int id)
             {
-                if (safe && id > 0)
+                if (safe && id > 0 && !safe->wrap.view().blind)
+                {
+                    safe->showBrowser(false);
                     safe->wrap.load(effects[static_cast<size_t>(id - 1)]);
+                }
             });
     }
 
@@ -292,6 +388,14 @@ private:
     std::unique_ptr<juce::AudioProcessorEditor> native;
     juce::Viewport viewport;
     std::unique_ptr<juce::FileChooser> chooser;
+    juce::Component browser;
+    juce::TextEditor search;
+    juce::ComboBox category;
+    juce::ListBox results;
+    juce::Label browserStatus;
+    juce::TextButton loadEffect { "Load Effect" };
+    std::vector<effects::Entry> entries;
+    std::vector<size_t> rows;
     juce::Label title, levels, status, empty;
     juce::TextButton browse, folder, saveA, saveB, slotA, slotB, learnA, learnB, finish,
                      match, original, blind, one, two, reveal;

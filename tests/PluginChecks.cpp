@@ -1,4 +1,5 @@
 #include "Processor.h"
+#include "EffectCatalog.h"
 
 #include <iostream>
 
@@ -112,6 +113,51 @@ private:
             throw std::runtime_error(message);
     }
 
+    void checkBrowserMetadata()
+    {
+        const auto folder = juce::File::createTempFile(".browser-test");
+        const juce::ScopeGuard cleanup { [&folder] { folder.deleteRecursively(); } };
+        const auto bundle = folder.getChildFile("Example EQ.vst3");
+        const auto resources = bundle.getChildFile("Contents/Resources");
+        require(resources.createDirectory().wasOk(), "Could not create browser test fixture");
+        require(resources.getChildFile("moduleinfo.json").replaceWithText(R"json({
+            "Factory Info": {"Vendor": "Example Audio"},
+            "Classes": [
+                {"Category": "Audio Module Class", "Name": "Example EQ", "CID": "ABC",
+                 "Sub Categories": ["Fx", "EQ",],},
+                {"Category": "Audio Module Class", "Name": "Example Synth",
+                 "Sub Categories": ["Instrument", "Synth",],},
+            ],
+        })json"), "Could not write VST3 manifest fixture");
+        require(folder.getChildFile("reaper-vstplugins_arm64.ini").replaceWithText(
+                    "[vstcache]\nExample_EQ.vst3<123{ABC}=0,123{ABC},Example EQ (Example Audio)\n"),
+                "Could not write REAPER cache fixture");
+        require(folder.getChildFile("reaper-fxtags.ini").replaceWithText(
+                    "[category]\nExample_EQ.vst3<123{ABC}=Equalizers | Favorites\n"
+                    "[developer]\nExample_EQ.vst3<123{ABC}=Example Company\n"),
+                "Could not write REAPER tags fixture");
+
+        juce::AudioPluginFormat* format = nullptr;
+        for (auto* candidate : original.formats().getFormats())
+            if (candidate->getName() == "VST3")
+                format = candidate;
+        require(format != nullptr, "VST3 format required for browser checks");
+        const effects::Entry base { format, bundle.getFullPathName(), "Example EQ", {}, {} };
+        const effects::ReaperTags tags(folder);
+        std::vector<effects::Entry> found;
+        require(effects::addVstManifest(found, base, tags) && found.size() == 1,
+                "Browser should read effect classes and skip instruments");
+        require(effects::matches(found.front(), { "eQ", "COMPANY" }), "Name and company should match together");
+        require(effects::matches(found.front(), { "favorites" })
+                && found.front().categories.contains("Equalizers"), "REAPER categories should replace manifest tags");
+        require(!effects::matches(found.front(), { "synth" }), "Unrelated browser search should not match");
+        found.clear();
+        const effects::ReaperTags noTags(folder.getChildFile("missing"));
+        require(effects::addVstManifest(found, base, noTags) && found.size() == 1
+                && found.front().company == "Example Audio" && found.front().categories.contains("EQ"),
+                "Manifest metadata should work without REAPER tag files");
+    }
+
     void timerCallback() override
     {
         try
@@ -119,6 +165,7 @@ private:
             require(++ticks < 500, "Timed out waiting for effect loading");
             if (stage == 0 && !original.view().loading)
             {
+                checkBrowserMetadata();
                 auto gain = std::dynamic_pointer_cast<Gain>(original.instance());
                 require(gain != nullptr, "Could not load gain fixture");
                 original.save(0);
