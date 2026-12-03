@@ -49,7 +49,7 @@ Save both slots, then click **Blind Compare**. The plugin editor and sidebar dis
 
 You can also use **Export VST3 Preset** or **Export AU Preset**, then run the action manually and select the preset file. This is useful for retaining a copy of the preset or when the host does not expose REAPER’s action API.
 
-If REAPER rejects a native `.aupreset` file, the action can load an existing entry by name from the direct AU's REAPER preset menu. Enter that name only after the winning preset is available there. Cancel the prompt to keep the wrapper. REAPER documents direct file loading for `.vstpreset`; AU file loading depends on the host's preset support.
+If REAPER rejects a native `.aupreset` file, the action can transfer its state through REAPER’s AU track state. It checks the AU component IDs, updates only the newly added effect’s state block, and reads it back before removing the wrapper. If REAPER cannot verify the settings, the action removes the newly added effect and keeps the wrapper.
 
 If the plugin is already installed, run `bash scripts/build-sign-install-mac.sh --install-reaper-action` to update just the action. The default destination is `~/Library/Application Support/REAPER/Scripts/YODO/PluginWrap/`. Set `REAPER_RESOURCE_PATH` to use a different resource folder.
 
