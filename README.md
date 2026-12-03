@@ -2,6 +2,8 @@
 
 A stereo VST3 wrapper for REAPER on Apple Silicon. Open an installed VST3 or Audio Unit effect, use its own editor, and compare two saved versions of its settings from the sidebar.
 
+![YODO effect browser filtering VST3s by company, with categories in the results](docs/effect-browser.png)
+
 ## Install on a Mac
 
 1. Close REAPER. Install the Xcode Command Line Tools with `xcode-select --install` and install CMake 3.22 or later, for example with `brew install cmake`.
