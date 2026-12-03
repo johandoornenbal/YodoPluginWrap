@@ -34,7 +34,7 @@ fi
 [[ "$(uname -s)" == "Darwin" ]] || { echo "This script requires macOS." >&2; exit 1; }
 reaper_resource="${REAPER_RESOURCE_PATH:-$HOME/Library/Application Support/REAPER}"
 install_reaper_action() {
-    local action_name="YODO Replace Wrapper with VST3.lua"
+    local action_name="Yodo Replace Wrapper with VST3.lua"
     local actions_dir="$reaper_resource/Scripts/YODO/PluginWrap"
     install -d "$actions_dir"
     install -m 644 "$script_dir/$action_name" "$actions_dir/$action_name"

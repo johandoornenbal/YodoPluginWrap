@@ -1,5 +1,5 @@
 local root = arg[1] or "."
-local action = root .. "/scripts/YODO Replace Wrapper with VST3.lua"
+local action = root .. "/scripts/Yodo Replace Wrapper with VST3.lua"
 local wrapper = {guid = "wrapper", name = "YODO Plugin Wrap", enabled = true}
 local replacement = {guid = "replacement", name = "VST3: Fixture (Example)", enabled = true}
 local cid = string.rep("A", 32)

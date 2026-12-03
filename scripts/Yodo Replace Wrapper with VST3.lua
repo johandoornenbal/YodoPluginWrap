@@ -1,5 +1,5 @@
 local r = reaper
-local action = "YODO Replace Wrapper with VST3"
+local action = "Yodo Replace Wrapper with VST3"
 
 local function message(text)
     r.ShowMessageBox(text, action, 0)
