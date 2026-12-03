@@ -70,6 +70,8 @@ local function run(load_succeeds, identifier, input, rejected, au, from_button, 
     local au_chunk = "<TRACK\n<FXCHAIN\n" .. direct_chain .. "BYPASS 0 0\n<VST Wrapper\nwrapper-state\n>\n"
         .. "FXID " .. wrapper.guid .. "\nWAK 0 0\n>\n>\n"
     local original_chunk = au_chunk
+    local fresh_guid = "{01234567-89AB-CDEF-0123-456789ABCDEF}"
+    replacement.guid = "replacement"
     wrapper.enabled = true
     reaper = {
         GetTouchedOrFocusedFX = function() return true, 0, -1, 0, 1 end,
@@ -80,18 +82,23 @@ local function run(load_succeeds, identifier, input, rejected, au, from_button, 
         TrackFX_GetFXGUID = function(_, i) return chain[i + 1].guid end,
         TrackFX_GetCount = function() return #chain end,
         GetTrackStateChunk = function() return true, au_chunk end,
+        genGuid = function() return fresh_guid end,
         SetTrackStateChunk = function(_, revised)
             assert(au and chunk_result ~= "mismatch")
             assert(revised ~= au_chunk and revised:find("wrapper-state", 1, true))
             local original_prefix = original_chunk:match("^(.-)\n  ")
             local original_suffix = original_chunk:match("(\n>\nFXID replacement.*)$")
             assert(revised:sub(1, #original_prefix) == original_prefix)
-            assert(revised:sub(-#original_suffix) == original_suffix)
+            local replacement_suffix = original_suffix:gsub("FXID replacement", "FXID " .. fresh_guid)
+            assert(revised:sub(-#replacement_suffix) == replacement_suffix)
             written = true
             if chunk_result == "reject" then return false end
+            assert(revised:find("FXID " .. fresh_guid, 1, true))
+            replacement.guid = fresh_guid
+            au_chunk = original_chunk:gsub("FXID replacement", "FXID " .. fresh_guid)
             if chunk_result == "accept" then au_chunk = revised end
             if chunk_result == "reserialized" then
-                au_chunk = original_chunk:gsub("(<AU[^\n]*\n).-(\n>\n)", function(header, suffix)
+                au_chunk = au_chunk:gsub("(<AU[^\n]*\n).-(\n>\n)", function(header, suffix)
                     return header .. reserialized:gsub("\n$", "") .. suffix
                 end)
             end
@@ -155,7 +162,7 @@ local function run(load_succeeds, identifier, input, rejected, au, from_button, 
         if au then
             local reason = chunk_result == "reject" and "REAPER rejected the updated track state."
                 or chunk_result == "mismatch" and "The exported preset belongs to a different AU component."
-                or "The AU reported different settings after the transfer."
+                or "The fresh AU returned its previous settings. Different preset fields: data."
             assert(messages[#messages]:find(reason, 1, true))
         end
     end

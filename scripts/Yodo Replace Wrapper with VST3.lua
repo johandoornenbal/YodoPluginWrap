@@ -205,7 +205,7 @@ local function read_au_block(chunk, guid)
         elseif block and not block.last and line:match("^%s*>%s*$") then
             block.last = pos
         elseif block and block.last then
-            local fxid = line:match("^%s*FXID%s+(%S+)%s*$")
+            local first, fxid, finish = line:match("^%s*FXID%s+()(%S+)()%s*$")
             if fxid and fxid:lower() == guid:lower() then
                 local body = chunk:sub(block.first, block.last - 1)
                 local data = decode64(body)
@@ -221,6 +221,7 @@ local function read_au_block(chunk, guid)
                     return nil, "The stored AU plist length or component IDs did not match its header."
                 end
                 block.plist = plist
+                block.guid_first, block.guid_end = pos + first - 1, pos + finish - 1
                 block.indent = body:match("^[ \t]*")
                 block.prefix, block.xml, block.suffix = data:sub(1, xml_start - 5), xml, data:sub(xml_start + length)
                 return block
@@ -242,7 +243,7 @@ local function same_values(a, b)
     return true
 end
 
-local function load_au_state(track, guid, path)
+local function load_au_state(track, guid, fresh_guid, path)
     local xml = preset_xml(path)
     if not xml then return false, "The exported AU preset could not be read or converted to XML." end
     local plist = parse_plist(xml)
@@ -257,20 +258,35 @@ local function load_au_state(track, guid, path)
 
     local payload = block.prefix .. string.pack("<I4", #xml) .. xml .. block.suffix
     local revised = chunk:sub(1, block.first - 1) .. encode64(payload, block.indent, block.newline)
-                 .. chunk:sub(block.last)
+                 .. chunk:sub(block.last, block.guid_first - 1) .. fresh_guid .. chunk:sub(block.guid_end)
+    -- REAPER may reuse a live AU when the FXID is unchanged. The effect we
+    -- just added is disposable; give it a fresh identity so the AU opens
+    -- with the supplied state instead of keeping its existing settings.
     if not r.SetTrackStateChunk(track, revised, false) then
         return false, "REAPER rejected the updated track state."
     end
 
     local read_ok, saved = r.GetTrackStateChunk(track, "", false)
     if not read_ok then return false, "REAPER did not return the track state after the transfer." end
-    local loaded, read_reason = read_au_block(saved, guid)
+    local loaded, read_reason = read_au_block(saved, fresh_guid)
     if not loaded then return false, read_reason or "The new AU could not be found after updating the track state." end
 
     -- The host can rename the current preset without changing its saved settings.
     plist.name, loaded.plist.name = nil, nil
     if not same_values(plist, loaded.plist) then
-        return false, "The AU reported different settings after the transfer."
+        block.plist.name = nil
+        local details = same_values(block.plist, loaded.plist)
+            and "The fresh AU returned its previous settings."
+            or "The fresh AU returned different settings."
+        local keys = {}
+        for key in pairs(plist) do
+            if not same_values(plist[key], loaded.plist[key]) then keys[#keys + 1] = key end
+        end
+        for key in pairs(loaded.plist) do
+            if plist[key] == nil then keys[#keys + 1] = key end
+        end
+        table.sort(keys)
+        return false, details .. " Different preset fields: " .. table.concat(keys, ", ") .. "."
     end
     return true
 end
@@ -331,13 +347,21 @@ local function replace_wrapper()
     end
 
     local au_failure = "REAPER did not insert the replacement in the expected FX slot."
+    local fresh_guid
     local function load_preset(index)
         if r.TrackFX_SetPreset(track, index, path) then return true end
         if format ~= "AU" then return false end
 
         local guid = r.TrackFX_GetFXGUID(track, index)
         if not guid or guid == "" then return false end
-        local called, loaded, reason = pcall(load_au_state, track, guid, path)
+        local candidate = r.genGuid()
+        if not candidate or #candidate ~= 38 or not candidate:match("^%{[%x%-]+%}$")
+            or candidate:lower() == guid:lower() then
+            au_failure = "REAPER did not generate a fresh FX identity for the AU."
+            return false
+        end
+        fresh_guid = candidate
+        local called, loaded, reason = pcall(load_au_state, track, guid, fresh_guid, path)
         au_failure = called and reason or "The AU state transfer reported a script error."
         if loaded and called then au_failure = "REAPER changed the FX chain during the transfer." end
         return called and loaded
@@ -351,7 +375,7 @@ local function replace_wrapper()
         r.TrackFX_SetEnabled(track, inserted, false)
         if inserted == fx and r.TrackFX_GetFXGUID(track, fx + 1) == wrapper_guid
             and load_preset(inserted)
-            and r.TrackFX_GetFXGUID(track, inserted) == inserted_guid
+            and r.TrackFX_GetFXGUID(track, inserted) == (fresh_guid or inserted_guid)
             and r.TrackFX_GetFXGUID(track, fx + 1) == wrapper_guid then
             for _, pin in ipairs(pins) do
                 r.TrackFX_SetPinMappings(track, inserted, table.unpack(pin))
@@ -364,10 +388,10 @@ local function replace_wrapper()
             if ok then r.TrackFX_SetEnabled(track, inserted, enabled) end
         end
         if not ok and inserted_guid and inserted_guid ~= "" then
-            for index = 0, r.TrackFX_GetCount(track) - 1 do
-                if r.TrackFX_GetFXGUID(track, index) == inserted_guid then
+            for index = r.TrackFX_GetCount(track) - 1, 0, -1 do
+                local guid = r.TrackFX_GetFXGUID(track, index)
+                if guid == inserted_guid or (fresh_guid and guid == fresh_guid) then
                     r.TrackFX_Delete(track, index)
-                    break
                 end
             end
         end
