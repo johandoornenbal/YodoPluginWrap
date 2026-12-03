@@ -240,7 +240,16 @@ private:
                 }
                 if (externalPath.isEmpty())
                 {
+#if JUCE_MAC
+                    juce::PluginDescription au;
+                    au.name = "AULowpass";
+                    au.pluginFormatName = "AudioUnit";
+                    au.fileOrIdentifier = "AudioUnit:Effects/aufx,lpas,appl";
+                    restored.load(au);
+                    stage = 3;
+#else
                     complete(true);
+#endif
                     return;
                 }
                 juce::OwnedArray<juce::PluginDescription> effects;
@@ -263,6 +272,13 @@ private:
                 auto editor = EditorPtr(restored.createEditorIfNeeded());
                 require(editor != nullptr && effect->getActiveEditor() != nullptr,
                         "Nested VST3 editor was not embedded");
+                complete(true);
+            }
+            if (stage == 3 && !restored.view().loading)
+            {
+                const auto preset = restored.exportAudioUnitPreset();
+                require(preset.getSize() > 8 && std::memcmp(preset.getData(), "bplist00", 8) == 0,
+                        "Apple AULowpass did not export a native AU preset");
                 complete(true);
             }
         }

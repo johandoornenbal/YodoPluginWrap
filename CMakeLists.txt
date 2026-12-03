@@ -27,7 +27,7 @@ juce_add_plugin(YodoPluginWrap
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE VST3_CATEGORIES Fx)
 juce_generate_juce_header(YodoPluginWrap)
-target_sources(YodoPluginWrap PRIVATE Source/Processor.cpp Source/Editor.cpp)
+target_sources(YodoPluginWrap PRIVATE Source/Processor.cpp Source/Editor.cpp Source/ReaperActions.cpp)
 target_compile_definitions(YodoPluginWrap PUBLIC DONT_SET_USING_JUCE_NAMESPACE=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=$<BOOL:${APPLE}>)
 target_link_libraries(YodoPluginWrap PRIVATE juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags)

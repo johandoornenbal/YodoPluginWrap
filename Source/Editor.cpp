@@ -8,11 +8,20 @@ const juce::Colour panel{0xff242928};
 const juce::Colour gold{0xffe6b461};
 const juce::Colour cream{0xfff3ead6};
 
+juce::PropertiesFile::Options actionSettings()
+{
+    juce::PropertiesFile::Options options;
+    options.applicationName = "YodoPluginWrap";
+    options.filenameSuffix = "settings";
+    options.osxLibrarySubFolder = "Application Support";
+    return options;
+}
+
 class WrapEditor final : public juce::AudioProcessorEditor, private juce::Timer, private juce::ListBoxModel
 {
 public:
     explicit WrapEditor(WrapProcessor& processor)
-        : AudioProcessorEditor(processor), wrap(processor)
+        : AudioProcessorEditor(processor), wrap(processor), settings(actionSettings())
     {
         addAndMakeVisible(viewport);
         viewport.setScrollBarsShown(true, true);
@@ -67,7 +76,9 @@ public:
             wrap.beginBlind();
             refresh();
         });
-        configure(exportPreset, "Export VST3 Preset...", [this] { savePreset(); });
+        configure(exportPreset, "Export Preset...", [this] { savePreset(); });
+        configure(setAction, "Set Action...", [this] { configureReplacement(); });
+        configure(replace, "Replace", [this] { replaceWrappedEffect(); });
         configure(one, "1", [this] { wrap.chooseBlind(0); refresh(); });
         configure(two, "2", [this] { wrap.chooseBlind(1); refresh(); });
         configure(reveal, "Reveal", [this] { wrap.reveal(); refresh(); });
@@ -140,6 +151,7 @@ public:
         sidebar.removeFromTop(12);
         layoutRow(sidebar, blind);
         layoutRow(sidebar, exportPreset);
+        layoutRow(sidebar, replace, &setAction);
         status.setBounds(sidebar);
 
         auto choices = getLocalBounds().withSizeKeepingCentre(280, 46);
@@ -218,7 +230,7 @@ private:
 
         for (juce::Component* component : std::initializer_list<juce::Component*>{
                  &title, &browse, &folder, &saveA, &saveB, &slotA, &slotB,
-                 &learnA, &learnB, &finish, &levels, &match, &original, &blind, &exportPreset, &status })
+                 &learnA, &learnB, &finish, &levels, &match, &original, &blind, &exportPreset, &replace, &setAction, &status })
             component->setVisible(!view.blind);
         if (view.blind && browser.isVisible())
             showBrowser(false);
@@ -238,8 +250,13 @@ private:
         finish.setEnabled(view.learning >= 0);
         match.setEnabled(slotA.isEnabled() && slotB.isEnabled());
         blind.setEnabled(slotA.isEnabled() && slotB.isEnabled() && view.learning < 0);
-        exportPreset.setEnabled(view.loaded && !view.loading && !view.blind
-                                && nativeFormat == "VST3");
+        const bool canExport = view.loaded && !view.loading && !view.blind
+                            && (nativeFormat == "VST3" || nativeFormat == "AudioUnit");
+        exportPreset.setEnabled(canExport);
+        exportPreset.setButtonText(nativeFormat == "AudioUnit" ? "Export AU Preset..." : "Export VST3 Preset...");
+        setAction.setEnabled(!view.blind && wrap.reaper().available());
+        replace.setEnabled(canExport && view.learning < 0 && !replacementPending
+                           && wrap.reaper().lookup(settings.getValue("replacementCommand")) > 0);
         slotA.setToggleState(view.active == 0, juce::dontSendNotification);
         slotB.setToggleState(view.active == 1, juce::dontSendNotification);
         match.setToggleState(view.matching, juce::dontSendNotification);
@@ -257,30 +274,97 @@ private:
                        juce::dontSendNotification);
     }
 
+    juce::MemoryBlock makePreset() const
+    {
+        return nativeFormat == "AudioUnit" ? wrap.exportAudioUnitPreset() : wrap.exportVst3Preset();
+    }
+
+    juce::String presetExtension() const
+    {
+        return nativeFormat == "AudioUnit" ? ".aupreset" : ".vstpreset";
+    }
+
+    void configureReplacement()
+    {
+        auto* dialog = new juce::AlertWindow("REAPER Replacement Action",
+            "In REAPER's Action List, right-click the replacement action and copy its command ID.",
+            juce::MessageBoxIconType::NoIcon, this);
+        dialog->addTextEditor("command", settings.getValue("replacementCommand"), "Command ID");
+        dialog->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
+        dialog->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+        dialog->enterModalState(true, juce::ModalCallbackFunction::create(
+            [safe = juce::Component::SafePointer<WrapEditor>(this), dialog](int result)
+            {
+                if (!safe || result != 1)
+                    return;
+                const auto command = dialog->getTextEditorContents("command").trim();
+                if (command.isNotEmpty() && safe->wrap.reaper().lookup(command) == 0)
+                {
+                    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                        "REAPER Replacement Action", "That command ID does not resolve to a registered ReaScript.");
+                    return;
+                }
+                safe->settings.setValue("replacementCommand", command);
+                safe->settings.saveIfNeeded();
+                safe->refresh();
+            }), true);
+    }
+
+    void replaceWrappedEffect()
+    {
+        const auto command = wrap.reaper().lookup(settings.getValue("replacementCommand"));
+        if (!replace.isEnabled() || command <= 0)
+            return;
+        const auto preset = makePreset();
+        auto transfer = std::make_shared<juce::TemporaryFile>(presetExtension(), juce::TemporaryFile::useHiddenFile);
+        if (preset.isEmpty() || !transfer->getFile().replaceWithData(preset.getData(), preset.getSize()))
+        {
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                "Replace Wrapped Effect", "The current effect settings could not be saved.");
+            return;
+        }
+
+        replacementPending = true;
+        refresh();
+        juce::MessageManager::callAsync([safe = juce::Component::SafePointer<WrapEditor>(this),
+                                         command, transfer, effect = nativeName]
+        {
+            if (!safe)
+                return;
+            safe->wrap.reaper().run(command, transfer->getFile(), effect);
+            if (safe)
+            {
+                safe->replacementPending = false;
+                safe->refresh();
+            }
+        });
+    }
+
     void savePreset()
     {
-        auto preset = wrap.exportVst3Preset();
+        auto preset = makePreset();
         if (preset.isEmpty())
         {
             juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
-                "Export VST3 Preset", "The hosted effect could not export its current settings.");
+                "Export Preset", "The hosted effect could not export its current settings.");
             return;
         }
+        const auto extension = presetExtension();
         const auto initial = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                                 .getChildFile(juce::File::createLegalFileName(nativeName) + ".vstpreset");
-        chooser = std::make_unique<juce::FileChooser>("Export current VST3 settings", initial, "*.vstpreset");
+                                 .getChildFile(juce::File::createLegalFileName(nativeName) + extension);
+        chooser = std::make_unique<juce::FileChooser>("Export current effect settings", initial, "*" + extension);
         chooser->launchAsync(juce::FileBrowserComponent::saveMode
                              | juce::FileBrowserComponent::canSelectFiles
                              | juce::FileBrowserComponent::warnAboutOverwriting,
-            [safe = juce::Component::SafePointer<WrapEditor>(this), preset = std::move(preset)](
+            [safe = juce::Component::SafePointer<WrapEditor>(this), preset = std::move(preset), extension](
                 const juce::FileChooser& result)
             {
                 if (!safe || result.getResult() == juce::File{})
                     return;
-                const auto file = result.getResult().withFileExtension(".vstpreset");
+                const auto file = result.getResult().withFileExtension(extension);
                 if (!file.replaceWithData(preset.getData(), preset.getSize()))
                     juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
-                        "Export VST3 Preset", "Could not write " + file.getFullPathName());
+                        "Export Preset", "Could not write " + file.getFullPathName());
             });
     }
 
@@ -446,6 +530,8 @@ private:
 
     static constexpr int sidebarWidth = 250;
     WrapProcessor& wrap;
+    juce::PropertiesFile settings;
+    bool replacementPending = false;
     bool blindVisible = false;
     std::shared_ptr<juce::AudioPluginInstance> nativeInstance;
     std::unique_ptr<juce::AudioProcessorEditor> native;
@@ -462,7 +548,7 @@ private:
     juce::String nativeFormat, nativeName;
     juce::Label title, levels, status, empty;
     juce::TextButton browse, folder, saveA, saveB, slotA, slotB, learnA, learnB, finish,
-                     match, original, blind, exportPreset, one, two, reveal;
+                     match, original, blind, exportPreset, replace, setAction, one, two, reveal;
 };
 }
 

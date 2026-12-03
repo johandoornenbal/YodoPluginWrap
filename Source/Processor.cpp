@@ -379,6 +379,16 @@ juce::MemoryBlock WrapProcessor::exportVst3Preset() const
     return exporter.preset;
 }
 
+juce::MemoryBlock WrapProcessor::exportAudioUnitPreset() const
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    juce::MemoryBlock preset;
+    // JUCE serializes the AU ClassInfo property as a binary Apple plist.
+    if (hosted && !loading && blindChoice < 0 && session.description.pluginFormatName == "AudioUnit")
+        hosted->getStateInformation(preset);
+    return preset;
+}
+
 void WrapProcessor::timerCallback()
 {
     const juce::ScopedLock lock(getCallbackLock());

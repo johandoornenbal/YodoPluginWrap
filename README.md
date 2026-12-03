@@ -41,15 +41,19 @@ The browser reads REAPER's FX category and developer tags from its standard reso
 
 Save both slots, then click **Blind Compare**. The plugin editor and sidebar disappear. Each new session randomly assigns A and B to **1** and **2** with equal probability. The mapping stays fixed while you switch between the two numbers. **Reveal** restores the interface and highlights the slot you were hearing. Close any separate windows opened by the hosted effect before starting a blind trial.
 
-## Replace the wrapper with the winning VST3
+## Replace the wrapper with the winning effect
 
-1. Reveal the comparison and recall the winning slot. Click **Export VST3 Preset...** to save the settings currently loaded in the effect.
-2. In REAPER, open **Actions → Show action list**, click **New action → Load ReaScript**, and select `YODO/PluginWrap/Yodo Replace Wrapper with VST3.lua` in REAPER’s Scripts folder. The Mac installer copies it there, and REAPER keeps the registration after that first load.
-3. Focus the wrapper in a track or master FX chain. Run **Yodo Replace Wrapper with VST3**, choose the exported preset, and confirm the replacement. The action uses the VST3 class ID when REAPER exposes it. If prompted, enter the effect's name as shown in REAPER's VST3 list, including its company if the name is ambiguous. The action loads the preset at the wrapper's position and removes the wrapper after the preset loads. Use REAPER's Undo to restore the wrapper and its A/B slots.
+1. Install the replacement action once. In REAPER, open **Actions → Show action list**, click **New action → Load ReaScript**, and select `YODO/PluginWrap/Yodo Replace Wrapper with VST3.lua` in REAPER’s Scripts folder. The filename stays the same so existing registrations keep working with the updated VST3 and AU action.
+2. In the Action List, right-click that action and choose **Copy selected action command ID**. Open the wrapper in REAPER, click **Set Action**, and paste the `_RS…` command ID. The wrapper remembers it across instances.
+3. Recall the winning slot and click **Replace**. The wrapper exports the current settings to a temporary preset and invokes the action. Confirm the effect and track in REAPER. If REAPER cannot identify the installed plugin, enter its exact name from the appropriate VST3 or AU list.
 
-If the plugin is already installed, run `bash scripts/build-sign-install-mac.sh --install-reaper-action` to copy just the action. The default destination is `~/Library/Application Support/REAPER/Scripts/YODO/PluginWrap/`. Set `REAPER_RESOURCE_PATH` to use a different resource folder.
+You can also use **Export VST3 Preset** or **Export AU Preset**, then run the action manually and select the preset file. This is useful for retaining a copy of the preset or when the host does not expose REAPER’s action API.
 
-The export contains the hosted effect's current settings. The wrapper's comparison gain and measurements are separate from those settings. This action supports VST3 effects in the main track and master FX chains. AU replacement, take FX, input FX and FX inside containers require separate support.
+If REAPER rejects a native `.aupreset` file, the action can load an existing entry by name from the direct AU's REAPER preset menu. Enter that name only after the winning preset is available there. Cancel the prompt to keep the wrapper. REAPER documents direct file loading for `.vstpreset`; AU file loading depends on the host's preset support.
+
+If the plugin is already installed, run `bash scripts/build-sign-install-mac.sh --install-reaper-action` to update just the action. The default destination is `~/Library/Application Support/REAPER/Scripts/YODO/PluginWrap/`. Set `REAPER_RESOURCE_PATH` to use a different resource folder.
+
+The wrapper is removed only after REAPER reports that it loaded the chosen preset. REAPER Undo restores the wrapper and its A/B slots. The export contains the hosted effect’s settings. The wrapper’s comparison gain and measurements are separate. Replacement supports the main track and master FX chains.
 
 ## Compatibility
 

@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include "LoudnessMatch.h"
+#include "ReaperActions.h"
 
 class WrapProcessor final : public juce::AudioProcessor, private juce::Timer
 {
@@ -56,6 +57,9 @@ public:
     void chooseBlind(int);
     void reveal();
     juce::MemoryBlock exportVst3Preset() const;
+    juce::MemoryBlock exportAudioUnitPreset() const;
+    ReaperActions& reaper() { return reaperActions; }
+    juce::VST3ClientExtensions* getVST3ClientExtensions() override { return &reaperActions; }
 
 private:
     struct Session
@@ -73,6 +77,7 @@ private:
     void stopLearning();
     void changed();
 
+    ReaperActions reaperActions;
     std::shared_ptr<juce::AudioPluginFormatManager> manager;
     std::shared_ptr<int> lifetime = std::make_shared<int>(0);
     std::shared_ptr<juce::AudioPluginInstance> hosted;
