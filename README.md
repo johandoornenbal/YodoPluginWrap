@@ -44,8 +44,10 @@ Save both slots, then click **Blind Compare**. The plugin editor and sidebar dis
 ## Replace the wrapper with the winning VST3
 
 1. Reveal the comparison and recall the winning slot. Click **Export VST3 Preset...** to save the settings currently loaded in the effect.
-2. In REAPER, open **Actions → Show action list**, click **New action → Load ReaScript**, and select `scripts/YODO Replace Wrapper with VST3.lua` from this checkout. This only needs to be done once.
+2. In REAPER, open **Actions → Show action list**, click **New action → Load ReaScript**, and select `YODO/PluginWrap/YODO Replace Wrapper with VST3.lua` in REAPER’s Scripts folder. The Mac installer copies it there, and REAPER keeps the registration after that first load.
 3. Focus the wrapper in a track or master FX chain. Run **YODO Replace Wrapper with VST3**, choose the exported preset, and confirm the replacement. The action finds the installed effect by its VST3 class ID, loads the preset at the wrapper's position, and removes the wrapper after the preset loads. Use REAPER's Undo to restore the wrapper and its A/B slots.
+
+If the plugin is already installed, run `bash scripts/build-sign-install-mac.sh --install-reaper-action` to copy just the action. The default destination is `~/Library/Application Support/REAPER/Scripts/YODO/PluginWrap/`. Set `REAPER_RESOURCE_PATH` to use a different resource folder.
 
 The export contains the hosted effect's current settings. The wrapper's comparison gain and measurements are separate from those settings. This action supports VST3 effects in the main track and master FX chains. AU replacement, take FX, input FX and FX inside containers require separate support.
 

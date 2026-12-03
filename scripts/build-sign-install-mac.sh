@@ -11,13 +11,17 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
 Usage:
   bash scripts/build-sign-install-mac.sh [extra CMake configure arguments]
   bash scripts/build-sign-install-mac.sh --install-only "/path/to/YODO Plugin Wrap.vst3"
+  bash scripts/build-sign-install-mac.sh --install-reaper-action
 
 Builds and tests an arm64 VST3, ad-hoc signs it, then installs to:
   ~/Library/Audio/Plug-Ins/VST3/YODO Plugin Wrap.vst3
 
 Requires macOS on Apple Silicon (M1 and later), Xcode Command Line
 Tools, and CMake 3.22+. Install-only mode needs only the downloaded VST3 bundle.
-Optional: YODO_WRAP_BUILD_DIR and YODO_WRAP_INSTALL_DIR override the directories.
+The installer also copies the replacement action to REAPER's Scripts folder.
+--install-reaper-action copies just the Lua action without rebuilding the plugin.
+Optional: YODO_WRAP_BUILD_DIR and YODO_WRAP_INSTALL_DIR override the build and
+plugin directories. REAPER_RESOURCE_PATH overrides the REAPER resource folder.
 Close your DAW before installing; restart it or rescan plugins afterwards.
 HELP
     exit 0
@@ -28,6 +32,25 @@ if [[ "${1:-}" == "--install-only" ]]; then
     bundle="$2"
 fi
 [[ "$(uname -s)" == "Darwin" ]] || { echo "This script requires macOS." >&2; exit 1; }
+reaper_resource="${REAPER_RESOURCE_PATH:-$HOME/Library/Application Support/REAPER}"
+install_reaper_action() {
+    local action_name="YODO Replace Wrapper with VST3.lua"
+    local actions_dir="$reaper_resource/Scripts/YODO/PluginWrap"
+    install -d "$actions_dir"
+    install -m 644 "$script_dir/$action_name" "$actions_dir/$action_name"
+    printf 'Installed REAPER action: %s\n' "$actions_dir/$action_name"
+    printf 'First use: Actions > Show action list > New action > Load ReaScript, then select that file.\n'
+}
+
+if [[ "${1:-}" == "--install-reaper-action" ]]; then
+    [[ $# -eq 1 ]] || { echo "Usage: $0 --install-reaper-action" >&2; exit 2; }
+    [[ -d "$reaper_resource" ]] || {
+        echo "REAPER resource folder missing. Launch REAPER first, or set REAPER_RESOURCE_PATH." >&2
+        exit 1
+    }
+    install_reaper_action
+    exit 0
+fi
 [[ "$(uname -m)" == "arm64" ]] || { echo "Run from a native Apple Silicon terminal (disable Rosetta)." >&2; exit 1; }
 for tool in codesign ditto; do
     command -v "$tool" >/dev/null || { echo "Missing required tool: $tool" >&2; exit 1; }
@@ -77,3 +100,8 @@ if [[ -e "$destination" ]]; then mv "$destination" "$staging/previous.vst3"; fi
 mv "$staging/YODO Plugin Wrap.vst3" "$destination"
 installed=true
 printf 'Installed YODO Plugin Wrap: %s\nRestart or rescan plugins in your VST3 DAW.\n' "$destination"
+if [[ -d "$reaper_resource" ]]; then
+    install_reaper_action
+else
+    printf 'REAPER resource folder missing. Launch REAPER once, then run %s --install-reaper-action.\n' "$0"
+fi
