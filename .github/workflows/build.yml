@@ -10,7 +10,12 @@ jobs:
       - name: Configure Apple Silicon
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
       - name: Build
-        run: cmake --build build --config Release --parallel 3
+        run: |
+          if ! cmake --build build --config Release --parallel 3 > build/build.log 2>&1; then
+            grep -E 'error:|Undefined symbols' build/build.log | head -10 | sed 's/^/::error::/' || true
+            tail -80 build/build.log
+            exit 1
+          fi
       - name: Test DSP, state and editor
         run: |
           if ! ctest --test-dir build -C Release --output-on-failure; then
