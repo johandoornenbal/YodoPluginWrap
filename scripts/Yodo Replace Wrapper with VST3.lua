@@ -18,19 +18,50 @@ local function focused_wrapper()
     if guid and guid ~= "" then return track, fx, guid end
 end
 
-local function installed_vst3(cid)
+local function effect_name(name)
+    return name:gsub("^VST3:%s*", ""):match("^%s*(.-)%s*$"):lower()
+end
+
+local function identifier_matches(ident, cid)
+    -- REAPER identifiers can include a class ID with or without braces or dashes.
+    for token in (ident or ""):upper():gmatch("[%x%-]+") do
+        if token:gsub("-", "") == cid then return true end
+    end
+    return false
+end
+
+local function installed_vst3(cid, path)
     local index = 0
-    local found
+    local installed, matching = {}, {}
     while true do
         local ok, name, ident = r.EnumInstalledFX(index)
         if not ok then break end
-        if name:match("^VST3:%s*") and ident and ident:upper():find("{" .. cid .. "}", 1, true) then
-            if found and found ~= name then return end
-            found = name
+        local label = effect_name(name)
+        if name:match("^VST3:%s*") and label ~= "yodo plugin wrap"
+            and label ~= "yodo plugin wrap (doornenbal audio)" then
+            installed[#installed + 1] = {name = name, label = label}
+            if identifier_matches(ident, cid) then matching[#matching + 1] = name end
         end
         index = index + 1
     end
-    return found
+    if #matching == 1 then return matching[1] end
+
+    local filename = path:match("[^/\\]+$") or path
+    local accepted, input = r.GetUserInputs(action, 1, "Exact name from REAPER's VST3 list:",
+        filename:gsub("%.[vV][sS][tT][pP][rR][eE][sS][eE][tT]$", ""))
+    if not accepted then return end
+    local requested = effect_name(input)
+    local full_matches, short_matches = {}, {}
+    for _, effect in ipairs(installed) do
+        if effect.label == requested then
+            full_matches[#full_matches + 1] = effect.name
+        elseif effect.label:gsub(" %([^()]*%)$", "") == requested then
+            short_matches[#short_matches + 1] = effect.name
+        end
+    end
+    local candidates = #full_matches > 0 and full_matches or short_matches
+    if #candidates == 1 then return candidates[1] end
+    message("No unique installed VST3 matches that name. Use the full name shown in REAPER's FX browser, including the company if shown.")
 end
 
 local function replace_wrapper()
@@ -50,10 +81,8 @@ local function replace_wrapper()
         return message("Choose a valid VST3 preset exported from the wrapper.")
     end
 
-    local effect = installed_vst3(cid)
-    if not effect then
-        return message("No unique installed VST3 matched the preset. Check that REAPER has scanned the effect.")
-    end
+    local effect = installed_vst3(cid, path)
+    if not effect then return end
 
     local _, track_name = r.GetTrackName(track)
     local confirmation = ("Replace YODO Plugin Wrap on %s with %s and load the chosen preset?"):format(track_name, effect)

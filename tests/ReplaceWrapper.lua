@@ -8,11 +8,12 @@ local file = assert(io.open(path, "wb"))
 file:write("VST3", string.char(1, 0, 0, 0), cid)
 file:close()
 
-local function run(load_succeeds)
+local function run(load_succeeds, identifier, input, rejected)
     local chain = {{guid = "before"}, wrapper, {guid = "after"}}
     local track = {}
     local undo = 0
     local messages = {}
+    local prompted = false
     wrapper.enabled = true
     reaper = {
         GetTouchedOrFocusedFX = function() return true, 0, -1, 0, 1 end,
@@ -23,8 +24,12 @@ local function run(load_succeeds)
         TrackFX_GetFXGUID = function(_, i) return chain[i + 1].guid end,
         GetUserFileNameForRead = function() return true, path end,
         EnumInstalledFX = function(i)
-            if i == 0 then return true, replacement.name, "Fixture.vst3<123{" .. cid .. "}" end
+            if i == 0 then return true, replacement.name, identifier end
             return false
+        end,
+        GetUserInputs = function()
+            prompted = true
+            return input ~= nil, input
         end,
         GetTrackName = function() return true, "Track 1" end,
         ValidatePtr2 = function() return true end,
@@ -55,7 +60,10 @@ local function run(load_succeeds)
     }
     dofile(action)
     assert(#chain == 3 and chain[1].guid == "before" and chain[3].guid == "after" and undo == 0)
-    if load_succeeds then
+    assert(prompted == (identifier == "Fixture.vst3"))
+    if rejected then
+        assert(chain[2] == wrapper and wrapper.enabled)
+    elseif load_succeeds then
         assert(chain[2] == replacement and replacement.enabled and replacement.wet == 0.75)
     else
         assert(chain[2] == wrapper and wrapper.enabled and messages[#messages]:find("wrapper was kept"))
@@ -63,8 +71,12 @@ local function run(load_succeeds)
 end
 
 local ok, failure = pcall(function()
-    run(true)
-    run(false)
+    run(true, "Fixture.vst3<123{" .. cid .. "}")
+    run(true, "Fixture.vst3:" .. "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+    run(true, "Fixture.vst3", "Fixture")
+    run(false, "Fixture.vst3", "VST3: Fixture (Example)")
+    run(false, "Fixture.vst3", "Wrong effect", true)
+    run(false, "Fixture.vst3", nil, true)
 end)
 os.remove(path)
 assert(ok, failure)
