@@ -1,0 +1,56 @@
+# YODO Plugin Wrap
+
+A stereo VST3 wrapper for REAPER on Apple Silicon. Open an installed VST3 or Audio Unit effect, use its own editor, and compare two saved versions of its settings from the sidebar.
+
+## Install on a Mac
+
+1. Close REAPER. Install the Xcode Command Line Tools with `xcode-select --install` and install CMake 3.22 or later, for example with `brew install cmake`.
+2. From a native Apple Silicon terminal, run:
+
+   ```bash
+   git clone https://github.com/johandoornenbal/YodoPluginWrap.git
+   cd YodoPluginWrap
+   bash scripts/build-sign-install-mac.sh
+   ```
+
+3. The script builds, tests, ad-hoc signs and installs `YODO Plugin Wrap.vst3` in `~/Library/Audio/Plug-Ins/VST3`. Reopen REAPER and rescan VST paths if needed. Add **VST3: YODO Plugin Wrap** to a stereo track or stereo master FX chain.
+
+To install a bundle downloaded from the repository’s GitHub Actions build, extract the archive and run `bash scripts/build-sign-install-mac.sh --install-only "/path/to/YODO Plugin Wrap.vst3"` from the checkout.
+
+## Load an effect and save two settings
+
+1. Click **Browse Effects** and choose an effect under **VST3** or **AudioUnit**. Use **Browse VST3 Folder...** for a VST3 installed outside the standard directories. The hosted editor appears on the left. Resize the wrapper or scroll if the editor is larger than the available space.
+2. Dial in the first settings and click **Save A**. Adjust the effect for the alternative and click **Save B**.
+3. Click **A** or **B** to recall that snapshot. To keep subsequent edits, click the corresponding **Save** button again. Loading another effect starts a new pair of slots.
+
+REAPER saves the effect identity, its current state, both snapshots, the measured loudness for each slot, and the comparison preferences with the project. The same effect must be installed when you re-open the project. If loading fails, the wrapper preserves the saved state. Restore the effect installation and reopen the project to recover it.
+
+## Match loudness
+
+1. Set a loop around a representative section of your track. Click **Learn A** and play the section. Learning recalls A and measures the hosted effect’s output before the wrapper applies any loudness adjustment.
+2. Click **Finish Learning** after at least a few seconds of audible input or let it finish automatically after about 15 seconds of qualifying audio. Use a longer pass on dynamic material. Silence pauses the progress counter.
+3. Repeat with **Learn B**, using the same passage, playback level and duration. Both readings appear in LUFS. The original signal serves as the activity gate during learning.
+4. With **LUFS Match** on, the wrapper turns down the louder slot to the quieter slot’s measured level, by up to 24 dB. Gain stays at unity until both slots have a measurement. Re-saving a slot clears its old reading. If you edit a recalled slot in the hosted editor, save and learn it again before comparing.
+5. **Listen to Original** passes the wrapper input, aligned to the hosted effect’s reported latency, for a quick check. The A/B matching target is the quieter slot.
+
+## Blind comparison
+
+Save both slots, then click **Blind Compare**. The plugin editor and sidebar disappear. Each new session randomly assigns A and B to **1** and **2** with equal probability. The mapping stays fixed while you switch between the two numbers. **Reveal** restores the interface and highlights the slot you were hearing. Close any separate windows opened by the hosted effect before starting a blind trial.
+
+## Compatibility
+
+The wrapper is delivered as an Apple Silicon VST3 and hosts stereo VST3 and AU audio effects. Hosted effects must accept a stereo input and output with auxiliary buses disabled. Instruments, sidechains, MIDI routing and automation of individual hosted parameters from the DAW are outside this version’s scope. Effects run in REAPER’s process and need to support being hosted inside another plugin. Some use separate windows or may not support embedding their custom editor. Effects without an editor get a generic parameter view. Audio Unit discovery uses the macOS Audio Component registry.
+
+The hosted effect determines how it restores internal state and whether switching presets briefly interrupts audio. The wrapper reports the effect’s latency to REAPER.
+
+## Development
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 3
+ctest --test-dir build --output-on-failure
+```
+
+The tests cover loudness against libebur128, A/B capture and recall, matching, both randomized mappings, and project state restoration. To smoke-test a specific installed VST3, run the `plugin_checks` executable with the effect’s bundle path. On Linux, run GUI tests under a display server such as Xvfb.
+
+The build uses [JUCE 8](https://github.com/juce-framework/JUCE) under its available licensing terms. The loudness implementation uses the BS.1770 K-weighting design from libebur128. The vendored reference library and its license are in [third_party/libebur128](third_party/libebur128/LICENSE).

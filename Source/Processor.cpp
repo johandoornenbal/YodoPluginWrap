@@ -1,0 +1,452 @@
+#include "Processor.h"
+
+WrapProcessor::WrapProcessor()
+    : AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
+                                     .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+      manager(std::make_shared<juce::AudioPluginFormatManager>())
+{
+    juce::addDefaultFormatsToManager(*manager);
+    startTimerHz(20);
+}
+
+WrapProcessor::~WrapProcessor()
+{
+    stopTimer();
+    lifetime.reset();
+}
+
+bool WrapProcessor::isBusesLayoutSupported(const BusesLayout& layout) const
+{
+    return layout.getMainInputChannelSet() == juce::AudioChannelSet::stereo()
+        && layout.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+}
+
+double WrapProcessor::getTailLengthSeconds() const
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    return hosted ? hosted->getTailLengthSeconds() : 0.0;
+}
+
+void WrapProcessor::prepareToPlay(double rate, int size)
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    sampleRate = rate;
+    blockSize = juce::jmax(1, size);
+    prepared = true;
+    meter.prepare(rate);
+    learning = -1;
+    dry.setSize(2, blockSize);
+    hostedMidi.ensureSize(4096);
+    if (hosted)
+    {
+        hosted->setRateAndBufferSizeDetails(rate, blockSize);
+        hosted->prepareToPlay(rate, blockSize);
+    }
+    delay.setSize(0, 0);
+    updateLatency();
+}
+
+void WrapProcessor::releaseResources()
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    prepared = false;
+    stopLearning();
+    if (hosted)
+        hosted->releaseResources();
+}
+
+void WrapProcessor::updateLatency()
+{
+    const int next = hosted ? juce::jmax(0, hosted->getLatencySamples()) : 0;
+    if (delay.getNumSamples() != next)
+    {
+        delay.setSize(2, next);
+        delay.clear();
+        writePosition = 0;
+        stopLearning();
+    }
+    latency = next;
+    if (getLatencySamples() != latency)
+        setLatencySamples(latency);
+}
+
+void WrapProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi)
+{
+    process(audio, midi, false);
+}
+
+void WrapProcessor::processBlockBypassed(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi)
+{
+    process(audio, midi, true);
+}
+
+void WrapProcessor::process(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi, bool bypass)
+{
+    juce::ScopedNoDenormals noDenormals;
+    midi.clear();
+    if (!hosted || !prepared)
+        return;
+
+    const auto& a = session.slots[0].lufs;
+    const auto& b = session.slots[1].lufs;
+    const auto gain = session.matching && session.active >= 0 && a && b
+        ? juce::Decibels::decibelsToGain(static_cast<float>(
+              juce::jmax(-24.0, std::min(*a, *b) - (session.active == 0 ? *a : *b))))
+        : 1.0f;
+
+    hosted->setPlayHead(getPlayHead());
+    for (int offset = 0; offset < audio.getNumSamples(); offset += blockSize)
+    {
+        const int length = std::min(blockSize, audio.getNumSamples() - offset);
+        for (int i = 0; i < length; ++i)
+        {
+            for (int channel = 0; channel < 2; ++channel)
+            {
+                const auto input = audio.getSample(channel, offset + i);
+                dry.setSample(channel, i, latency ? delay.getSample(channel, writePosition) : input);
+                if (latency)
+                    delay.setSample(channel, writePosition, input);
+            }
+            if (latency && ++writePosition == latency)
+                writePosition = 0;
+        }
+
+        if (!bypass)
+        {
+            float* channels[] { audio.getWritePointer(0, offset), audio.getWritePointer(1, offset) };
+            juce::AudioBuffer<float> wet(channels, 2, length);
+            hostedMidi.clear();
+            hosted->processBlock(wet, hostedMidi);
+            if (learning >= 0)
+                for (int i = 0; i < length && !meter.complete(); ++i)
+                    meter.sample(dry.getSample(0, i), dry.getSample(1, i),
+                                 wet.getSample(0, i), wet.getSample(1, i));
+        }
+
+        if (bypass || session.original)
+            for (int channel = 0; channel < 2; ++channel)
+                audio.copyFrom(channel, offset, dry, channel, 0, length);
+        else if (gain != 1.0f)
+            audio.applyGain(offset, length, gain);
+    }
+}
+
+std::shared_ptr<juce::AudioPluginInstance> WrapProcessor::instance() const
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    return hosted;
+}
+
+WrapProcessor::View WrapProcessor::view() const
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    return { hosted != nullptr, loading, session.matching, session.original, blindChoice >= 0,
+             session.active, learning, blindChoice, meter.seconds(),
+             { session.slots[0].saved, session.slots[1].saved },
+             { session.slots[0].lufs, session.slots[1].lufs }, status };
+}
+
+void WrapProcessor::load(const juce::PluginDescription& description)
+{
+    Session next;
+    next.description = description;
+    loadSession(std::move(next), false);
+}
+
+void WrapProcessor::loadSession(Session next, bool restoring, unsigned restoreRevision)
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    if (restoring && restoreRevision != stateRevision)
+        return;
+    if (restoring && next.description.name.isEmpty())
+    {
+        restoreOnLoad.reset();
+        if (hosted && prepared)
+            hosted->releaseResources();
+        hosted.reset();
+        session = std::move(next);
+        loading = false;
+        status.clear();
+        updateLatency();
+        return;
+    }
+    if (!restoring)
+    {
+        pending.reset();
+        ++stateRevision;
+    }
+    if (next.description.name == JucePlugin_Name || next.description.isInstrument)
+    {
+        status = "Choose a stereo audio effect.";
+        return;
+    }
+
+    const auto request = ++loadRevision;
+    loading = true;
+    status = "Loading " + next.description.name + "...";
+    if (restoring)
+    {
+        if (hosted && prepared)
+            hosted->releaseResources();
+        hosted.reset();
+        updateLatency();
+        restoreOnLoad = next;
+    }
+    else
+    {
+        restoreOnLoad.reset();
+    }
+
+    const std::weak_ptr<int> alive = lifetime;
+    auto formatsInUse = manager;
+    const auto description = next.description;
+    manager->createPluginInstanceAsync(description, sampleRate, blockSize,
+        [this, alive, formatsInUse, request, next = std::move(next), restoring](
+            std::unique_ptr<juce::AudioPluginInstance> plugin, const juce::String& error) mutable
+        {
+            juce::MessageManager::callAsync(
+                [this, alive, request, next = std::move(next), restoring,
+                 plugin = std::shared_ptr<juce::AudioPluginInstance>(std::move(plugin)), error]() mutable
+                {
+                    if (alive.expired())
+                        return;
+                    const juce::ScopedLock callbackLock(getCallbackLock());
+                    if (request != loadRevision || pending)
+                        return;
+                    loading = false;
+                    if (!plugin)
+                    {
+                        status = error.isNotEmpty() ? error : "The effect could not be opened.";
+                        return;
+                    }
+
+                    auto layout = plugin->getBusesLayout();
+                    for (auto* buses : { &layout.inputBuses, &layout.outputBuses })
+                        for (int i = 0; i < buses->size(); ++i)
+                            buses->set(i, i == 0 ? juce::AudioChannelSet::stereo()
+                                                : juce::AudioChannelSet::disabled());
+                    if (layout.inputBuses.isEmpty() || layout.outputBuses.isEmpty()
+                        || !plugin->setBusesLayout(layout))
+                    {
+                        status = "This effect needs a different channel layout.";
+                        return;
+                    }
+
+                    plugin->setProcessingPrecision(singlePrecision);
+                    if (restoring)
+                        plugin->setStateInformation(next.current.getData(), static_cast<int>(next.current.getSize()));
+                    plugin->setRateAndBufferSizeDetails(sampleRate, blockSize);
+                    if (prepared)
+                        plugin->prepareToPlay(sampleRate, blockSize);
+                    if (hosted && prepared)
+                        hosted->releaseResources();
+                    hosted = std::move(plugin);
+                    session = std::move(next);
+                    blindChoice = -1;
+                    stopLearning();
+                    restoreOnLoad.reset();
+                    updateLatency();
+                    delay.clear();
+                    status = session.description.name;
+                    changed();
+                });
+        });
+}
+
+void WrapProcessor::changed()
+{
+    updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
+}
+
+void WrapProcessor::save(int index)
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    if (!hosted || loading || blindChoice >= 0)
+        return;
+    stopLearning();
+    auto& slot = session.slots[static_cast<size_t>(index)];
+    slot.state.reset();
+    hosted->getStateInformation(slot.state);
+    slot.saved = true;
+    slot.lufs.reset();
+    session.active = index;
+    changed();
+}
+
+void WrapProcessor::recall(int index)
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    const auto& slot = session.slots[static_cast<size_t>(index)];
+    if (!hosted || loading || !slot.saved)
+        return;
+    stopLearning();
+    hosted->setStateInformation(slot.state.getData(), static_cast<int>(slot.state.getSize()));
+    session.active = index;
+    updateLatency();
+    changed();
+}
+
+void WrapProcessor::learn(int index)
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    if (!hosted || !prepared || loading || blindChoice >= 0
+        || !session.slots[static_cast<size_t>(index)].saved)
+        return;
+    recall(index);
+    learning = index;
+    meter.start();
+    session.original = false;
+    status = "Play the same passage for each slot.";
+}
+
+void WrapProcessor::stopLearning()
+{
+    learning = -1;
+    meter.cancel();
+}
+
+void WrapProcessor::finish()
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    if (learning < 0)
+        return;
+    const auto result = meter.finish();
+    if (result == LoudnessMatch::Result::success || result == LoudnessMatch::Result::limited)
+    {
+        session.slots[static_cast<size_t>(learning)].lufs = meter.outputLufs;
+        status = "Loudness saved.";
+        changed();
+    }
+    else
+    {
+        status = "Play more audio at an audible level and learn again.";
+    }
+    stopLearning();
+}
+
+void WrapProcessor::toggleMatching()
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    session.matching = !session.matching;
+    changed();
+}
+
+void WrapProcessor::toggleOriginal()
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    session.original = !session.original;
+    changed();
+}
+
+void WrapProcessor::beginBlind()
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    if (!hosted || loading || blindChoice >= 0 || !session.slots[0].saved || !session.slots[1].saved)
+        return;
+    blindFirst = juce::Random::getSystemRandom().nextInt(2);
+    session.original = false;
+    chooseBlind(0);
+}
+
+void WrapProcessor::chooseBlind(int choice)
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    if (!hosted || loading || !session.slots[0].saved || !session.slots[1].saved)
+        return;
+    if (blindChoice == choice)
+        return;
+    blindChoice = choice;
+    recall(choice == 0 ? blindFirst : 1 - blindFirst);
+}
+
+void WrapProcessor::reveal()
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    blindChoice = -1;
+}
+
+void WrapProcessor::timerCallback()
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    if (pending)
+    {
+        auto next = std::move(*pending);
+        pending.reset();
+        loadSession(std::move(next), true, stateRevision);
+    }
+    else
+    {
+        updateLatency();
+        if (learning >= 0 && meter.complete())
+            finish();
+    }
+}
+
+void WrapProcessor::getStateInformation(juce::MemoryBlock& data)
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    auto snapshot = pending ? *pending : restoreOnLoad ? *restoreOnLoad : session;
+    if (hosted && !pending && !restoreOnLoad)
+    {
+        snapshot.current.reset();
+        hosted->getStateInformation(snapshot.current);
+    }
+    juce::XmlElement xml("YodoPluginWrap");
+    xml.setAttribute("active", snapshot.active);
+    xml.setAttribute("matching", snapshot.matching);
+    xml.setAttribute("original", snapshot.original);
+    if (snapshot.description.name.isNotEmpty())
+        xml.addChildElement(snapshot.description.createXml().release());
+    xml.createNewChildElement("Current")->addTextElement(snapshot.current.toBase64Encoding());
+    for (size_t i = 0; i < snapshot.slots.size(); ++i)
+    {
+        const auto& slot = snapshot.slots[i];
+        if (!slot.saved)
+            continue;
+        auto* child = xml.createNewChildElement(i == 0 ? "A" : "B");
+        if (slot.lufs)
+            child->setAttribute("lufs", *slot.lufs);
+        child->addTextElement(slot.state.toBase64Encoding());
+    }
+    copyXmlToBinary(xml, data);
+}
+
+void WrapProcessor::setStateInformation(const void* bytes, int size)
+{
+    auto xml = getXmlFromBinary(bytes, size);
+    if (!xml || !xml->hasTagName("YodoPluginWrap"))
+        return;
+
+    Session next;
+    if (const auto* description = xml->getChildByName("PLUGIN"))
+        if (!next.description.loadFromXml(*description))
+            return;
+    next.active = juce::jlimit(-1, 1, xml->getIntAttribute("active", -1));
+    next.matching = xml->getBoolAttribute("matching", true);
+    next.original = xml->getBoolAttribute("original");
+    if (const auto* current = xml->getChildByName("Current"))
+        if (!next.current.fromBase64Encoding(current->getAllSubText()))
+            return;
+    for (size_t i = 0; i < next.slots.size(); ++i)
+        if (const auto* child = xml->getChildByName(i == 0 ? "A" : "B"))
+        {
+            auto& slot = next.slots[i];
+            slot.saved = slot.state.fromBase64Encoding(child->getAllSubText());
+            const auto value = child->getDoubleAttribute("lufs", std::numeric_limits<double>::quiet_NaN());
+            if (slot.saved && std::isfinite(value))
+                slot.lufs = value;
+        }
+
+    const juce::ScopedLock lock(getCallbackLock());
+    ++stateRevision;
+    ++loadRevision;
+    stopLearning();
+    blindChoice = -1;
+    pending = std::move(next);
+    loading = true;
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new WrapProcessor;
+}
