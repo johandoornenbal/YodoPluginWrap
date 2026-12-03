@@ -12,7 +12,12 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel 3
       - name: Test DSP, state and editor
-        run: ctest --test-dir build -C Release --output-on-failure
+        run: |
+          if ! ctest --test-dir build -C Release --output-on-failure; then
+            failure="$(tail -40 build/Testing/Temporary/LastTest.log | tr '\n' ' ')"
+            echo "::error::${failure}"
+            exit 1
+          fi
       - name: Ad-hoc sign and archive
         run: |
           codesign --force --deep --sign - "build/YodoPluginWrap_artefacts/Release/VST3/YODO Plugin Wrap.vst3"

@@ -220,12 +220,26 @@ private:
     juce::String externalPath;
     int ticks = 0, stage = 0;
 };
+class TestApp final : public juce::JUCEApplication
+{
+public:
+    const juce::String getApplicationName() override { return "YODO Plugin Wrap Checks"; }
+    const juce::String getApplicationVersion() override { return "0.1.0"; }
+
+    void initialise(const juce::String&) override
+    {
+        checks = std::make_unique<Checks>(getCommandLineParameterArray()[0]);
+    }
+
+    void shutdown() override
+    {
+        setApplicationReturnValue(checks && checks->success ? 0 : 1);
+        checks.reset();
+    }
+
+private:
+    std::unique_ptr<Checks> checks;
+};
 }
 
-int main(int argc, char** argv)
-{
-    juce::ScopedJuceInitialiser_GUI gui;
-    Checks checks(argc > 1 ? argv[1] : "");
-    juce::MessageManager::getInstance()->runDispatchLoop();
-    return checks.success ? 0 : 1;
-}
+START_JUCE_APPLICATION(TestApp)
