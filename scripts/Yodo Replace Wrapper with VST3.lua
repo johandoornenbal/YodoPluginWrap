@@ -275,13 +275,118 @@ local function canonical_xml(xml)
     return result
 end
 
+-- JUCE ValueTree::writeToStream uses NUL-terminated identifiers and
+-- compressed lengths. Keep variant payloads intact unless a specific
+-- comparison below knows their type and meaning.
+local function read_value_tree(data)
+    local pos = 1
+
+    local function count()
+        local width = data:byte(pos)
+        if not width or width > 4 or pos + width > #data then return end
+        local value = 0
+        for offset = 1, width do value = value | (data:byte(pos + offset) << (8 * (offset - 1))) end
+        pos = pos + width + 1
+        return value
+    end
+
+    local function identifier()
+        local finish = data:find("\0", pos, true)
+        if not finish or finish == pos then return end
+        local value = data:sub(pos, finish - 1)
+        pos = finish + 1
+        return value
+    end
+
+    local function node(depth)
+        if depth > 64 then return end
+        local kind = identifier()
+        local properties = kind and count()
+        if not properties or properties > #data - pos + 1 then return end
+        local values = {}
+        for _ = 1, properties do
+            local key = identifier()
+            local size = key and count()
+            if not size or values[key] or size > #data - pos + 1 then return end
+            values[key] = data:sub(pos, pos + size - 1)
+            pos = pos + size
+        end
+        local children = count()
+        if not children or children > #data - pos + 1 then return end
+        local result = {kind = kind, values = values, children = {}}
+        for i = 1, children do
+            result.children[i] = node(depth + 1)
+            if not result.children[i] then return end
+        end
+        return result
+    end
+
+    local tree = node(0)
+    if pos == #data + 1 then return tree end
+end
+
+local function variant_string(value)
+    if value then return value:match("^\5([^%z]*)%z$") end
+end
+
+-- Genesis drops empty UI properties and derives a folder label from the model path.
+local function genesis_metadata_matches(key, expected, actual)
+    local prefix, field = key:match("^(dsp/gs_dsp/p%d+/neural/)([^/]+)$")
+    if not prefix then return false end
+    local a, b = expected[key], actual[key]
+    if field == "ui_state" then
+        local zero = "\1\0\0\0\0"
+        return (a == nil or a == zero) and (b == nil or b == zero)
+    end
+    if field == "ui_message" then
+        return (a == nil or variant_string(a) == "") and (b == nil or variant_string(b) == "")
+    end
+    if field == "localRootPath" and variant_string(a) == "" then
+        local model = expected[prefix .. "modelfilepath"]
+        local path = model == actual[prefix .. "modelfilepath"] and variant_string(model)
+        local folder = path and path:match("([^/]+)/[^/]+$")
+        return folder ~= nil and variant_string(b) == folder
+    end
+    return false
+end
+
+local function same_tree(a, b, genesis)
+    if a.kind ~= b.kind or #a.children ~= #b.children then return false end
+
+    local function match(key)
+        local x, y = a.values[key], b.values[key]
+        if x == y then return true end
+        if a.kind == "AnalogXGenesis" then return genesis_metadata_matches(key, a.values, b.values) end
+        local id = genesis and a.kind == "PARAM" and key == "value" and variant_string(a.values.id)
+        if id and id:match("^dsp/gs_dsp/p%d+/tilteq/freq$") and a.values.id == b.values.id and x and y
+            and #x == 9 and #y == 9 and x:byte(1) == 4 and y:byte(1) == 4 then
+            local p, q = string.unpack("<d", x, 2), string.unpack("<d", y, 2)
+            return math.abs(p - q) <= math.min(0.001, 0.000001 * math.max(1, math.abs(p), math.abs(q)))
+        end
+        return false
+    end
+
+    for key in pairs(a.values) do if not match(key) then return false end end
+    for key in pairs(b.values) do if not match(key) then return false end end
+    for i, child in ipairs(a.children) do
+        if not same_tree(child, b.children[i], genesis) then return false end
+    end
+    return true
+end
+
 local function same_juce_state(expected, actual)
     if same_values(expected, actual) then return true end
     local a, b = juce_xml(expected), juce_xml(actual)
-    if not a or not b then return false end
-    if a == b then return true end
-    local canonical = canonical_xml(a)
-    return canonical ~= nil and canonical == canonical_xml(b)
+    if a and b then
+        if a == b then return true end
+        local canonical = canonical_xml(a)
+        return canonical ~= nil and canonical == canonical_xml(b)
+    end
+    if not expected or not actual or expected.tag ~= "data" or actual.tag ~= "data" then return false end
+    local expected_bytes, actual_bytes = decode64(expected.value), decode64(actual.value)
+    if not expected_bytes or not actual_bytes then return false end
+    local expected_tree, actual_tree = read_value_tree(expected_bytes), read_value_tree(actual_bytes)
+    return expected_tree ~= nil and actual_tree ~= nil and same_tree(expected_tree, actual_tree, expected_tree.kind == "AnalogXGenesis")
 end
 
 local function same_au_state(expected, actual)

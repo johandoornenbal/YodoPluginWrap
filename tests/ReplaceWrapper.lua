@@ -216,3 +216,32 @@ local ok, failure = pcall(function()
 end)
 os.remove(path)
 assert(ok, failure)
+
+
+-- Exercise the isolated state comparator with synthetic Genesis values.
+local action_file = assert(io.open(action, "rb"))
+local source = action_file:read("*a")
+action_file:close()
+local compare_state = assert(load((source:gsub("replace_wrapper%(%)%s*$", "return same_juce_state"))))()
+local function blob(value) return {tag = "data", value = value} end
+local expected = blob([=[
+QW5hbG9nWEdlbmVzaXMAAQRkc3AvZ3NfZHNwL3AxL25ldXJhbC9tb2RlbGZpbGVwYXRoAAEXBU1vZGVsIEZvbGRlci90ZXN0Lmdl
+bgBkc3AvZ3NfZHNwL3AxL25ldXJhbC9sb2NhbFJvb3RQYXRoAAECBQBkc3AvZ3NfZHNwL3AxL25ldXJhbC91aV9zdGF0ZQABBQEA
+AAAAZHNwL2dzX2RzcC9wMS9uZXVyYWwvdWlfbWVzc2FnZQABAgUAAQFQQVJBTQABAmlkAAEbBWRzcC9nc19kc3AvcDEvdGlsdGVx
+L2ZyZXEAdmFsdWUAAQkEAAAA4AAAaUAA
+]=])
+assert(compare_state(expected, blob([=[
+QW5hbG9nWEdlbmVzaXMAAQJkc3AvZ3NfZHNwL3AxL25ldXJhbC9tb2RlbGZpbGVwYXRoAAEXBU1vZGVsIEZvbGRlci90ZXN0Lmdl
+bgBkc3AvZ3NfZHNwL3AxL25ldXJhbC9sb2NhbFJvb3RQYXRoAAEOBU1vZGVsIEZvbGRlcgABAVBBUkFNAAECaWQAARsFZHNwL2dz
+X2RzcC9wMS90aWx0ZXEvZnJlcQB2YWx1ZQABCQQAAABAAABpQAA=
+]=])))
+assert(not compare_state(expected, blob([=[
+QW5hbG9nWEdlbmVzaXMAAQJkc3AvZ3NfZHNwL3AxL25ldXJhbC9tb2RlbGZpbGVwYXRoAAEXBU1vZGVsIEZvbGRlci90ZXN0Lmdl
+bgBkc3AvZ3NfZHNwL3AxL25ldXJhbC9sb2NhbFJvb3RQYXRoAAEOBU1vZGVsIEZvbGRlcgABAVBBUkFNAAECaWQAARsFZHNwL2dz
+X2RzcC9wMS90aWx0ZXEvZnJlcQB2YWx1ZQABCQQAAAAAACBpQAA=
+]=])))
+assert(not compare_state(expected, blob([=[
+QW5hbG9nWEdlbmVzaXMAAQJkc3AvZ3NfZHNwL3AxL25ldXJhbC9tb2RlbGZpbGVwYXRoAAEXBU90aGVyIEZvbGRlci90ZXN0Lmdl
+bgBkc3AvZ3NfZHNwL3AxL25ldXJhbC9sb2NhbFJvb3RQYXRoAAEOBU1vZGVsIEZvbGRlcgABAVBBUkFNAAECaWQAARsFZHNwL2dz
+X2RzcC9wMS90aWx0ZXEvZnJlcQB2YWx1ZQABCQQAAABAAABpQAA=
+]=])))
