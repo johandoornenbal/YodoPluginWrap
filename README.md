@@ -19,7 +19,7 @@ To install a bundle downloaded from the repository’s GitHub Actions build, ext
 
 ## Load an effect and save two settings
 
-1. Click **Browse Effects** and type a plugin name, company or category to filter the results. Use **All categories** to narrow the list and double-click an effect or press Enter to load it. Use **Browse VST3 Folder...** for a VST3 installed outside the standard directories. The hosted editor appears on the left. Resize the wrapper or scroll if the editor is larger than the available space.
+1. Click **Browse Effects** and type a plugin name, company or category to filter the results. Use the **All formats** and **All categories** menus to narrow the list and double-click an effect or press Enter to load it. Use **Browse VST3 Folder...** for a VST3 installed outside the standard directories. The hosted editor appears on the left. Resize the wrapper or scroll if the editor is larger than the available space.
 2. Dial in the first settings and click **Save A**. Adjust the effect for the alternative and click **Save B**.
 3. Click **A** or **B** to recall that snapshot. To keep subsequent edits, click the corresponding **Save** button again. Loading another effect starts a new pair of slots.
 
@@ -38,6 +38,14 @@ The browser reads REAPER's FX category and developer tags from its standard reso
 ## Blind comparison
 
 Save both slots, then click **Blind Compare**. The plugin editor and sidebar disappear. Each new session randomly assigns A and B to **1** and **2** with equal probability. The mapping stays fixed while you switch between the two numbers. **Reveal** restores the interface and highlights the slot you were hearing. Close any separate windows opened by the hosted effect before starting a blind trial.
+
+## Replace the wrapper with the winning VST3
+
+1. Reveal the comparison and recall the winning slot. Click **Export VST3 Preset...** to save the settings currently loaded in the effect.
+2. In REAPER, open **Actions → Show action list**, click **New action → Load ReaScript**, and select `scripts/YODO Replace Wrapper with VST3.lua` from this checkout. This only needs to be done once.
+3. Focus the wrapper in a track or master FX chain. Run **YODO Replace Wrapper with VST3**, choose the exported preset, and confirm the replacement. The action finds the installed effect by its VST3 class ID, loads the preset at the wrapper's position, and removes the wrapper after the preset loads. Use REAPER's Undo to restore the wrapper and its A/B slots.
+
+The export contains the hosted effect's current settings. The wrapper's comparison gain and measurements are separate from those settings. This action supports VST3 effects in the main track and master FX chains. AU replacement, take FX, input FX and FX inside containers require separate support.
 
 ## Compatibility
 

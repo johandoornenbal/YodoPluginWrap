@@ -4,7 +4,7 @@
 #include <map>
 
 #if JUCE_MAC
- #include <AudioToolbox/AudioToolbox.h>
+ #include <AudioToolbox/AudioComponent.h>
 #endif
 
 namespace effects
@@ -177,16 +177,16 @@ inline juce::String audioUnitCompany(const juce::String& identifier)
     {
         const auto fourCC = [](const juce::String& field)
         {
-            OSType code = 0;
-            for (const auto ch : field)
-                code = (code << 8) | static_cast<OSType>(ch);
+            decltype(AudioComponentDescription::componentType) code = 0;
+            for (int i = 0; i < 4; ++i)
+                code = (code << 8) | static_cast<decltype(code)>(field[i]);
             return code;
         };
         AudioComponentDescription description { fourCC(fields[0]), fourCC(fields[1]), fourCC(fields[2]), 0, 0 };
         if (auto component = AudioComponentFindNext(nullptr, &description))
         {
             CFStringRef name = nullptr;
-            if (AudioComponentCopyName(component, &name) == noErr && name != nullptr)
+            if (AudioComponentCopyName(component, &name) == 0 && name != nullptr)
             {
                 const auto registeredName = juce::String::fromCFString(name);
                 CFRelease(name);

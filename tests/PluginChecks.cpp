@@ -224,6 +224,20 @@ private:
                 require(std::abs(render(restored) - 0.2f) < 0.001f, "Restored Slot B is wrong");
                 auto editor = EditorPtr(restored.createEditorIfNeeded());
                 require(editor != nullptr, "Wrapper editor could not open");
+                auto* browse = dynamic_cast<juce::TextButton*>(editor->findChildWithID("browse-effects"));
+                require(browse != nullptr, "Effect browser button is missing");
+                browse->onClick();
+                auto* browser = editor->findChildWithID("effect-browser");
+                require(browser && browser->isVisible(), "Effect browser did not open");
+                auto* search = browser->findChildWithID("effect-search");
+                auto* format = dynamic_cast<juce::ComboBox*>(browser->findChildWithID("effect-format"));
+                require(search && format && search->isVisible() && !search->getBounds().isEmpty(),
+                        "Effect browser opened without a visible search field");
+                for (int id : { 2, 3 })
+                {
+                    format->setSelectedId(id, juce::sendNotificationSync);
+                    require(search->isVisible(), "Search field disappeared when switching FX formats");
+                }
                 if (externalPath.isEmpty())
                 {
                     complete(true);
@@ -243,6 +257,9 @@ private:
                 require(effect != nullptr && effect->getName() != "Gain fixture",
                         "External VST3 failed to load");
                 require(std::isfinite(render(restored, 20)), "Nested VST3 returned invalid audio");
+                const auto preset = restored.exportVst3Preset();
+                require(preset.getSize() >= 48 && std::memcmp(preset.getData(), "VST3", 4) == 0,
+                        "Wrapped VST3 did not export a native preset");
                 auto editor = EditorPtr(restored.createEditorIfNeeded());
                 require(editor != nullptr && effect->getActiveEditor() != nullptr,
                         "Nested VST3 editor was not embedded");

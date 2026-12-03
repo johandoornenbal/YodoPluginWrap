@@ -55,6 +55,7 @@ public:
     void beginBlind();
     void chooseBlind(int);
     void reveal();
+    juce::MemoryBlock exportVst3Preset() const;
 
 private:
     struct Session

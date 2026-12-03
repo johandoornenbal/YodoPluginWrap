@@ -23,11 +23,17 @@ public:
             else
                 browseEffects({});
         });
+        browser.setComponentID("effect-browser");
+        search.setComponentID("effect-search");
+        formatFilter.setComponentID("effect-format");
+        browse.setComponentID("browse-effects");
         browser.addAndMakeVisible(search);
         browser.addAndMakeVisible(category);
+        browser.addAndMakeVisible(formatFilter);
         browser.addAndMakeVisible(results);
         browser.addAndMakeVisible(browserStatus);
         browser.addAndMakeVisible(loadEffect);
+        browser.setVisible(false);
         addChildComponent(browser);
         search.setTextToShowWhenEmpty("Search by name, company or category", cream.withAlpha(0.65f));
         search.setColour(juce::TextEditor::backgroundColourId, panel);
@@ -36,6 +42,10 @@ public:
         search.onReturnKey = [this] { loadSelectedEffect(); };
         search.onEscapeKey = [this] { showBrowser(false); };
         category.onChange = [this] { filterEffects(); };
+        formatFilter.addItem("All formats", 1);
+        formatFilter.addItem("VST3", 2);
+        formatFilter.addItem("AudioUnit", 3);
+        formatFilter.onChange = [this] { refreshCategories(); };
         results.setModel(this);
         results.setRowHeight(44);
         results.setColour(juce::ListBox::backgroundColourId, background);
@@ -57,6 +67,7 @@ public:
             wrap.beginBlind();
             refresh();
         });
+        configure(exportPreset, "Export VST3 Preset...", [this] { savePreset(); });
         configure(one, "1", [this] { wrap.chooseBlind(0); refresh(); });
         configure(two, "2", [this] { wrap.chooseBlind(1); refresh(); });
         configure(reveal, "Reveal", [this] { wrap.reveal(); refresh(); });
@@ -104,7 +115,9 @@ public:
         browser.setBounds(body);
         auto catalog = browser.getLocalBounds().reduced(16);
         auto filters = catalog.removeFromTop(34);
-        category.setBounds(filters.removeFromRight(160));
+        category.setBounds(filters.removeFromRight(juce::jmin(160, filters.getWidth() / 3)));
+        filters.removeFromRight(8);
+        formatFilter.setBounds(filters.removeFromRight(juce::jmin(112, filters.getWidth() / 3)));
         search.setBounds(filters.withTrimmedRight(8));
         catalog.removeFromTop(8);
         auto footer = catalog.removeFromBottom(34);
@@ -126,6 +139,7 @@ public:
         layoutRow(sidebar, original);
         sidebar.removeFromTop(12);
         layoutRow(sidebar, blind);
+        layoutRow(sidebar, exportPreset);
         status.setBounds(sidebar);
 
         auto choices = getLocalBounds().withSizeKeepingCentre(280, 46);
@@ -187,8 +201,13 @@ private:
         {
             closeNativeEditor();
             nativeInstance = std::move(instance);
+            nativeFormat.clear();
             if (nativeInstance)
             {
+                juce::PluginDescription description;
+                nativeInstance->fillInPluginDescription(description);
+                nativeFormat = description.pluginFormatName;
+                nativeName = description.name;
                 if (nativeInstance->hasEditor())
                     native.reset(nativeInstance->createEditorIfNeeded());
                 if (!native)
@@ -199,7 +218,7 @@ private:
 
         for (juce::Component* component : std::initializer_list<juce::Component*>{
                  &title, &browse, &folder, &saveA, &saveB, &slotA, &slotB,
-                 &learnA, &learnB, &finish, &levels, &match, &original, &blind, &status })
+                 &learnA, &learnB, &finish, &levels, &match, &original, &blind, &exportPreset, &status })
             component->setVisible(!view.blind);
         if (view.blind && browser.isVisible())
             showBrowser(false);
@@ -219,6 +238,8 @@ private:
         finish.setEnabled(view.learning >= 0);
         match.setEnabled(slotA.isEnabled() && slotB.isEnabled());
         blind.setEnabled(slotA.isEnabled() && slotB.isEnabled() && view.learning < 0);
+        exportPreset.setEnabled(view.loaded && !view.loading && !view.blind
+                                && nativeFormat == "VST3");
         slotA.setToggleState(view.active == 0, juce::dontSendNotification);
         slotB.setToggleState(view.active == 1, juce::dontSendNotification);
         match.setToggleState(view.matching, juce::dontSendNotification);
@@ -234,6 +255,33 @@ private:
                        juce::dontSendNotification);
         status.setText(view.status + (view.learning >= 0 ? "\n" + juce::String(view.seconds, 1) + " s measured" : ""),
                        juce::dontSendNotification);
+    }
+
+    void savePreset()
+    {
+        auto preset = wrap.exportVst3Preset();
+        if (preset.isEmpty())
+        {
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                "Export VST3 Preset", "The hosted effect could not export its current settings.");
+            return;
+        }
+        const auto initial = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                                 .getChildFile(juce::File::createLegalFileName(nativeName) + ".vstpreset");
+        chooser = std::make_unique<juce::FileChooser>("Export current VST3 settings", initial, "*.vstpreset");
+        chooser->launchAsync(juce::FileBrowserComponent::saveMode
+                             | juce::FileBrowserComponent::canSelectFiles
+                             | juce::FileBrowserComponent::warnAboutOverwriting,
+            [safe = juce::Component::SafePointer<WrapEditor>(this), preset = std::move(preset)](
+                const juce::FileChooser& result)
+            {
+                if (!safe || result.getResult() == juce::File{})
+                    return;
+                const auto file = result.getResult().withFileExtension(".vstpreset");
+                if (!file.replaceWithData(preset.getData(), preset.getSize()))
+                    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                        "Export VST3 Preset", "Could not write " + file.getFullPathName());
+            });
     }
 
     void chooseFolder()
@@ -263,19 +311,33 @@ private:
         const auto resourcePath = home.getChildFile(".config/REAPER");
 #endif
         entries = effects::discover(wrap.formats(), customFolder, resourcePath);
+        formatFilter.setSelectedId(customFolder == juce::File{} ? 1 : 2, juce::dontSendNotification);
+        formatFilter.setEnabled(customFolder == juce::File{});
+        search.clear();
+        refreshCategories();
+        showBrowser(true);
+        if (search.isShowing())
+            search.grabKeyboardFocus();
+    }
+
+    bool matchesFormat(const effects::Entry& entry) const
+    {
+        return formatFilter.getSelectedId() <= 1 || entry.format->getName() == formatFilter.getText();
+    }
+
+    void refreshCategories()
+    {
         juce::StringArray categories;
         for (const auto& entry : entries)
-            categories.addArray(entry.categories);
+            if (matchesFormat(entry))
+                categories.addArray(entry.categories);
         categories.removeDuplicates(true);
         categories.sort(true);
         category.clear(juce::dontSendNotification);
         category.addItem("All categories", 1);
         category.addItemList(categories, 2);
         category.setSelectedId(1, juce::dontSendNotification);
-        search.clear();
         filterEffects();
-        showBrowser(true);
-        search.grabKeyboardFocus();
     }
 
     void filterEffects()
@@ -286,7 +348,8 @@ private:
         for (size_t i = 0; i < entries.size(); ++i)
         {
             const auto& entry = entries[i];
-            if ((category.getSelectedId() <= 1 || entry.categories.contains(category.getText(), true))
+            if (matchesFormat(entry)
+                && (category.getSelectedId() <= 1 || entry.categories.contains(category.getText(), true))
                 && effects::matches(entry, words))
                 rows.push_back(i);
         }
@@ -390,15 +453,16 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Component browser;
     juce::TextEditor search;
-    juce::ComboBox category;
+    juce::ComboBox category, formatFilter;
     juce::ListBox results;
     juce::Label browserStatus;
     juce::TextButton loadEffect { "Load Effect" };
     std::vector<effects::Entry> entries;
     std::vector<size_t> rows;
+    juce::String nativeFormat, nativeName;
     juce::Label title, levels, status, empty;
     juce::TextButton browse, folder, saveA, saveB, slotA, slotB, learnA, learnB, finish,
-                     match, original, blind, one, two, reveal;
+                     match, original, blind, exportPreset, one, two, reveal;
 };
 }
 

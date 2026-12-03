@@ -365,6 +365,20 @@ void WrapProcessor::reveal()
     blindChoice = -1;
 }
 
+juce::MemoryBlock WrapProcessor::exportVst3Preset() const
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    if (!hosted || loading || blindChoice >= 0)
+        return {};
+    struct PresetExport final : juce::ExtensionsVisitor
+    {
+        void visitVST3Client(const VST3Client& client) override { preset = client.getPreset(); }
+        juce::MemoryBlock preset;
+    } exporter;
+    hosted->getExtensions(exporter);
+    return exporter.preset;
+}
+
 void WrapProcessor::timerCallback()
 {
     const juce::ScopedLock lock(getCallbackLock());
