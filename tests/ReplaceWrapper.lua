@@ -42,6 +42,15 @@ local winning_au = [=[<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 ]=]
 
+local reserialized = [=[  6QMAAAAAAAACAAAAAQAAAAAAAAACAAAAAAAAAAIAAAABAAAAAAAAAAIAAAAAAAAACAIAADw/eG1sIHZlcnNpb249IjEuMCIgZW5jb2Rpbmc9IlVURi04Ij8+CjwhRE9D
+  VFlQRSBwbGlzdCBQVUJMSUMgIi0vL0FwcGxlLy9EVEQgUExJU1QgMS4wLy9FTiIgImh0dHA6Ly93d3cuYXBwbGUuY29tL0RURHMvUHJvcGVydHlMaXN0LTEuMC5kdGQi
+  Pgo8cGxpc3QgdmVyc2lvbj0iMS4wIj4KPGRpY3Q+Cgk8a2V5PnZlcnNpb248L2tleT4KCTxpbnRlZ2VyPjA8L2ludGVnZXI+Cgk8a2V5PnR5cGU8L2tleT4KCTxpbnRl
+  Z2VyPjE2MzUwODM4OTY8L2ludGVnZXI+Cgk8a2V5PnN1YnR5cGU8L2tleT4KCTxpbnRlZ2VyPjE4MTkzMDQzMDc8L2ludGVnZXI+Cgk8a2V5Pm5hbWU8L2tleT4KCTxz
+  dHJpbmc+SG9zdCByZW5hbWVkIHRoZSBwcmVzZXQ8L3N0cmluZz4KCTxrZXk+bWFudWZhY3R1cmVyPC9rZXk+Cgk8aW50ZWdlcj4xNjM0NzU4NzY0PC9pbnRlZ2VyPgoJ
+  PGtleT5kYXRhPC9rZXk+Cgk8ZGF0YT4KCUFBQUFBQUFBQUFBQUFBQUNBQUFBQUVRMDBZRUFBQUFCTmdBQUFBPT0KCTwvZGF0YT4KPC9kaWN0Pgo8L3BsaXN0PgoBAAAA
+  AAAAAAAA
+]=]
+
 local function run(load_succeeds, identifier, input, rejected, au, from_button, chunk_result)
     local test_path = path
     local replacement_name = replacement.name
@@ -81,6 +90,11 @@ local function run(load_succeeds, identifier, input, rejected, au, from_button, 
             written = true
             if chunk_result == "reject" then return false end
             if chunk_result == "accept" then au_chunk = revised end
+            if chunk_result == "reserialized" then
+                au_chunk = original_chunk:gsub("(<AU[^\n]*\n).-(\n>\n)", function(header, suffix)
+                    return header .. reserialized:gsub("\n$", "") .. suffix
+                end)
+            end
             return true
         end,
         GetExtState = function(_, key)
@@ -134,10 +148,16 @@ local function run(load_succeeds, identifier, input, rejected, au, from_button, 
     assert(written == (au == true and not load_succeeds and chunk_result ~= "mismatch"))
     if rejected then
         assert(chain[2] == wrapper and wrapper.enabled)
-    elseif load_succeeds or chunk_result == "accept" then
+    elseif load_succeeds or chunk_result == "accept" or chunk_result == "reserialized" then
         assert(chain[2] == replacement and replacement.enabled and replacement.wet == 0.75)
     else
         assert(chain[2] == wrapper and wrapper.enabled and messages[#messages]:lower():find("wrapper was kept"))
+        if au then
+            local reason = chunk_result == "reject" and "REAPER rejected the updated track state."
+                or chunk_result == "mismatch" and "The exported preset belongs to a different AU component."
+                or "The AU reported different settings after the transfer."
+            assert(messages[#messages]:find(reason, 1, true))
+        end
     end
     if au then os.remove(test_path) end
 end
@@ -153,6 +173,7 @@ local ok, failure = pcall(function()
     run(true, "Fixture.component", "AU: Fixture (Example)", false, true)
     run(false, "Fixture.component", nil, false, true, true)
     run(false, "Fixture.component", nil, false, true, true, "accept")
+    run(false, "Fixture.component", nil, false, true, true, "reserialized")
     run(false, "Fixture.component", nil, false, true, true, "reject")
     run(false, "Fixture.component", nil, false, true, true, "mismatch")
 end)

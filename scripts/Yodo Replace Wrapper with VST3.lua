@@ -126,13 +126,69 @@ local function preset_xml(path)
     if process:close() then return data end
 end
 
-local function plist_identity(xml)
-    if not xml or not xml:match("^<%?xml") or not xml:match("</plist>%s*$") then return end
+-- Core Foundation may write dictionary keys in another order on read-back.
+-- Compare plist values while keeping array order and string contents intact.
+local function parse_plist(xml)
+    if not xml then return end
+    local start = xml:find("<plist[%s>]")
+    local open_end = start and xml:find(">", start, true)
+    if not open_end then return end
+    local pos = open_end + 1
+
+    local function read_value(depth)
+        if depth > 64 then return end
+        local first, last, tag, empty = xml:find("^%s*<([a-z]+)%s*(/?)>", pos)
+        if not first then return end
+        pos = last + 1
+        if tag == "dict" or tag == "array" then
+            local value = {}
+            if empty == "" then
+                local close = "</" .. tag .. ">"
+                while true do
+                    local _, finish = xml:find("^%s*" .. close, pos)
+                    if finish then pos = finish + 1; break end
+                    local item = read_value(depth + 1)
+                    if not item then return end
+                    if tag == "array" then
+                        value[#value + 1] = item
+                    else
+                        if item.tag ~= "key" or value[item.value] ~= nil then return end
+                        local child = read_value(depth + 1)
+                        if not child then return end
+                        value[item.value] = child
+                    end
+                end
+            end
+            return {tag = tag, value = value}
+        end
+
+        local value = ""
+        if empty == "" then
+            local close_start, finish = xml:find("</" .. tag .. ">", pos, true)
+            if not finish then return end
+            value, pos = xml:sub(pos, close_start - 1), finish + 1
+        end
+        if tag == "data" then
+            value = value:gsub("%s", "")
+        elseif tag == "real" or tag == "integer" then
+            value = tonumber(value)
+            if not value then return end
+        end
+        return {tag = tag, value = value}
+    end
+
+    local root = read_value(0)
+    if not root or root.tag ~= "dict" or not xml:find("^%s*</plist>%s*$", pos) then return end
+    return root.value
+end
+
+local function plist_identity(plist)
+    if not plist then return end
     local values = {}
     for _, key in ipairs({"type", "subtype", "manufacturer"}) do
-        local value = tonumber(xml:match("<key>" .. key .. "</key>%s*<integer>(%d+)</integer>"))
-        if not value then return end
-        values[#values + 1] = tostring(value)
+        local item = plist[key]
+        if not item or item.tag ~= "integer" then return end
+        values[#values + 1] = tostring(item.value)
     end
     return table.concat(values, " ")
 end
@@ -150,17 +206,21 @@ local function read_au_block(chunk, guid)
             block.last = pos
         elseif block and block.last then
             local fxid = line:match("^%s*FXID%s+(%S+)%s*$")
-            if fxid == guid then
+            if fxid and fxid:lower() == guid:lower() then
                 local body = chunk:sub(block.first, block.last - 1)
                 local data = decode64(body)
-                if not data then return end
+                if not data then return nil, "The stored AU block has invalid base64." end
                 local xml_start = data:find("<?xml", 1, true)
-                if not xml_start or xml_start <= 4 then return end
+                if not xml_start or xml_start <= 4 then return nil, "The stored AU block has no supported XML plist." end
                 -- REAPER puts a little-endian plist byte count immediately
                 -- before the plist. Preserve the routing and trailing fields.
                 local length = string.unpack("<I4", data, xml_start - 4)
                 local xml = data:sub(xml_start, xml_start + length - 1)
-                if #xml ~= length or plist_identity(xml) ~= block.identity then return end
+                local plist = parse_plist(xml)
+                if #xml ~= length or plist_identity(plist) ~= block.identity then
+                    return nil, "The stored AU plist length or component IDs did not match its header."
+                end
+                block.plist = plist
                 block.indent = body:match("^[ \t]*")
                 block.prefix, block.xml, block.suffix = data:sub(1, xml_start - 5), xml, data:sub(xml_start + length)
                 return block
@@ -170,32 +230,49 @@ local function read_au_block(chunk, guid)
     end
 end
 
-local function same_plist(a, b)
-    local function normalise(xml)
-        return xml:gsub("\r\n", "\n"):gsub(">%s+<", "><"):gsub("<data>(.-)</data>", function(data)
-            return "<data>" .. data:gsub("%s", "") .. "</data>"
-        end):gsub("%s+$", "")
+local function same_values(a, b)
+    if type(a) ~= type(b) then return false end
+    if type(a) ~= "table" then return a == b end
+    for key, value in pairs(a) do
+        if not same_values(value, b[key]) then return false end
     end
-    return normalise(a) == normalise(b)
+    for key in pairs(b) do
+        if a[key] == nil then return false end
+    end
+    return true
 end
 
 local function load_au_state(track, guid, path)
     local xml = preset_xml(path)
-    local identity = plist_identity(xml)
-    if not identity then return false end
+    if not xml then return false, "The exported AU preset could not be read or converted to XML." end
+    local plist = parse_plist(xml)
+    local identity = plist_identity(plist)
+    if not identity then return false, "The exported AU preset did not contain valid component IDs." end
 
     local ok, chunk = r.GetTrackStateChunk(track, "", false)
-    local block = ok and read_au_block(chunk, guid)
-    if not block or block.identity ~= identity then return false end
+    if not ok then return false, "REAPER did not return the track state before the transfer." end
+    local block, reason = read_au_block(chunk, guid)
+    if not block then return false, reason or "The new AU could not be found in the track state." end
+    if block.identity ~= identity then return false, "The exported preset belongs to a different AU component." end
 
     local payload = block.prefix .. string.pack("<I4", #xml) .. xml .. block.suffix
     local revised = chunk:sub(1, block.first - 1) .. encode64(payload, block.indent, block.newline)
                  .. chunk:sub(block.last)
-    if not r.SetTrackStateChunk(track, revised, false) then return false end
+    if not r.SetTrackStateChunk(track, revised, false) then
+        return false, "REAPER rejected the updated track state."
+    end
 
     local read_ok, saved = r.GetTrackStateChunk(track, "", false)
-    local loaded = read_ok and read_au_block(saved, guid)
-    return loaded and same_plist(xml, loaded.xml)
+    if not read_ok then return false, "REAPER did not return the track state after the transfer." end
+    local loaded, read_reason = read_au_block(saved, guid)
+    if not loaded then return false, read_reason or "The new AU could not be found after updating the track state." end
+
+    -- The host can rename the current preset without changing its saved settings.
+    plist.name, loaded.plist.name = nil, nil
+    if not same_values(plist, loaded.plist) then
+        return false, "The AU reported different settings after the transfer."
+    end
+    return true
 end
 
 local function replace_wrapper()
@@ -253,12 +330,17 @@ local function replace_wrapper()
         end
     end
 
+    local au_failure = "REAPER did not insert the replacement in the expected FX slot."
     local function load_preset(index)
         if r.TrackFX_SetPreset(track, index, path) then return true end
         if format ~= "AU" then return false end
 
         local guid = r.TrackFX_GetFXGUID(track, index)
-        return guid and guid ~= "" and load_au_state(track, guid, path)
+        if not guid or guid == "" then return false end
+        local called, loaded, reason = pcall(load_au_state, track, guid, path)
+        au_failure = called and reason or "The AU state transfer reported a script error."
+        if loaded and called then au_failure = "REAPER changed the FX chain during the transfer." end
+        return called and loaded
     end
 
     r.Undo_BeginBlock2(0)
@@ -294,8 +376,7 @@ local function replace_wrapper()
 
     if not ok then
         if format == "AU" then
-            return message("REAPER could not apply the AU preset to the native effect. The wrapper was kept. "
-                .. "You can export the .aupreset from the wrapper for use with a compatible Audio Unit preset importer.")
+            return message("The AU replacement did not complete. The wrapper was kept.\n\n" .. au_failure)
         end
         return message("REAPER could not complete the replacement. The wrapper was kept.")
     end
