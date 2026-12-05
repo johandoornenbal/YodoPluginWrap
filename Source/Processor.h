@@ -47,6 +47,7 @@ public:
     std::shared_ptr<juce::AudioPluginInstance> instance() const;
     View view() const;
     void load(const juce::PluginDescription&);
+    void importEffect(const juce::PluginDescription&, juce::MemoryBlock);
     void save(int);
     void recall(int);
     void learn(int);
@@ -70,7 +71,8 @@ private:
         int active = -1;
         bool matching = true, original = false;
     };
-    void loadSession(Session, bool restoring, unsigned restoreRevision = 0);
+    void loadSession(Session, bool restoring, unsigned restoreRevision = 0,
+                     juce::MemoryBlock importedState = {});
     void timerCallback() override;
     void updateLatency();
     void process(juce::AudioBuffer<float>&, juce::MidiBuffer&, bool bypass);

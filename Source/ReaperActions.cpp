@@ -28,6 +28,14 @@ void ReaperActions::setIHostApplication(Steinberg::FUnknown* context)
         next.run = reinterpret_cast<decltype(next.run)>(host->getReaperApi("Main_OnCommand"));
         next.set = reinterpret_cast<decltype(next.set)>(host->getReaperApi("SetExtState"));
         next.erase = reinterpret_cast<decltype(next.erase)>(host->getReaperApi("DeleteExtState"));
+        next.countTracks = reinterpret_cast<decltype(next.countTracks)>(host->getReaperApi("CountTracks"));
+        next.getTrack = reinterpret_cast<decltype(next.getTrack)>(host->getReaperApi("GetTrack"));
+        next.trackName = reinterpret_cast<decltype(next.trackName)>(host->getReaperApi("GetTrackName"));
+        next.trackState = reinterpret_cast<decltype(next.trackState)>(host->getReaperApi("GetTrackStateChunk"));
+        next.fxCount = reinterpret_cast<decltype(next.fxCount)>(host->getReaperApi("TrackFX_GetCount"));
+        next.fxName = reinterpret_cast<decltype(next.fxName)>(host->getReaperApi("TrackFX_GetNamedConfigParm"));
+        next.fxGuid = reinterpret_cast<decltype(next.fxGuid)>(host->getReaperApi("TrackFX_GetFXGUID"));
+        next.guidString = reinterpret_cast<decltype(next.guidString)>(host->getReaperApi("guidToString"));
         host->release();
     }
 
@@ -68,4 +76,80 @@ bool ReaperActions::run(int command, const juce::File& preset, const juce::Strin
     host.erase(section, "effect", false);
     host.erase(section, "preset", false);
     return true;
+}
+
+
+bool ReaperActions::canReadTracks() const
+{
+    return getApi().canRead();
+}
+
+std::vector<ReaperActions::TrackEffect> ReaperActions::trackEffects() const
+{
+    std::vector<TrackEffect> result;
+    const auto host = getApi();
+    if (!host.canRead())
+        return result;
+    for (int i = 0, count = host.countTracks(nullptr); i < count; ++i)
+    {
+        auto* track = host.getTrack(nullptr, i);
+        if (!track)
+            continue;
+        char trackName[512]{};
+        host.trackName(track, trackName, sizeof trackName);
+        for (int fx = 0, effects = host.fxCount(track); fx < effects; ++fx)
+        {
+            char name[512]{}, type[32]{}, guid[64]{};
+            auto* id = host.fxGuid(track, fx);
+            if (!id || !host.fxName(track, fx, "fx_name", name, sizeof name))
+                continue;
+            auto label = juce::String::fromUTF8(name);
+            if (label.contains(JucePlugin_Name))
+                continue;
+            if (!label.startsWith("VST3:") && !label.startsWith("AU:"))
+            {
+                if (!host.fxName(track, fx, "fx_type", type, sizeof type))
+                    continue;
+                const auto format = juce::String::fromUTF8(type);
+                if (format != "VST3" && format != "AU")
+                    continue;
+                label = format + ": " + label;
+            }
+            host.guidString(id, guid);
+            if (guid[0] != 0)
+                result.push_back({juce::String::fromUTF8(trackName), label, juce::String::fromUTF8(guid)});
+        }
+    }
+    return result;
+}
+
+juce::String ReaperActions::trackStateForEffect(const juce::String& guid) const
+{
+    const auto host = getApi();
+    if (!host.canRead())
+        return {};
+    for (int i = 0, count = host.countTracks(nullptr); i < count; ++i)
+    {
+        auto* track = host.getTrack(nullptr, i);
+        if (!track)
+            continue;
+        for (int fx = 0, effects = host.fxCount(track); fx < effects; ++fx)
+        {
+            auto* id = host.fxGuid(track, fx);
+            char text[64]{};
+            if (id)
+                host.guidString(id, text);
+            if (guid == text)
+            {
+                std::vector<char> chunk(4 * 1024 * 1024);
+                if (host.trackState(track, chunk.data(), static_cast<int>(chunk.size()), false))
+                {
+                    chunk.back() = 0;
+                    return juce::String::fromUTF8(chunk.data());
+                }
+                return {};
+            }
+        }
+    }
+    return {};
 }

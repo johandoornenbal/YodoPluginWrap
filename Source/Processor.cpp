@@ -1,4 +1,5 @@
 #include "Processor.h"
+#include "ReaperImport.h"
 
 WrapProcessor::WrapProcessor()
     : AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
@@ -153,7 +154,16 @@ void WrapProcessor::load(const juce::PluginDescription& description)
     loadSession(std::move(next), false);
 }
 
-void WrapProcessor::loadSession(Session next, bool restoring, unsigned restoreRevision)
+void WrapProcessor::importEffect(const juce::PluginDescription& description, juce::MemoryBlock state)
+{
+    if (state.isEmpty())
+        return;
+    Session next;
+    next.description = description;
+    loadSession(std::move(next), false, 0, std::move(state));
+}
+
+void WrapProcessor::loadSession(Session next, bool restoring, unsigned restoreRevision, juce::MemoryBlock importedState)
 {
     const juce::ScopedLock lock(getCallbackLock());
     if (restoring && restoreRevision != stateRevision)
@@ -201,11 +211,11 @@ void WrapProcessor::loadSession(Session next, bool restoring, unsigned restoreRe
     auto formatsInUse = manager;
     const auto description = next.description;
     manager->createPluginInstanceAsync(description, sampleRate, blockSize,
-        [this, alive, formatsInUse, request, next = std::move(next), restoring](
+        [this, alive, formatsInUse, request, next = std::move(next), restoring, importedState = std::move(importedState)](
             std::unique_ptr<juce::AudioPluginInstance> plugin, const juce::String& error) mutable
         {
             juce::MessageManager::callAsync(
-                [this, alive, request, next = std::move(next), restoring,
+                [this, alive, request, next = std::move(next), restoring, importedState = std::move(importedState),
                  plugin = std::shared_ptr<juce::AudioPluginInstance>(std::move(plugin)), error]() mutable
                 {
                     if (alive.expired())
@@ -238,6 +248,13 @@ void WrapProcessor::loadSession(Session next, bool restoring, unsigned restoreRe
                     plugin->setRateAndBufferSizeDetails(sampleRate, blockSize);
                     if (prepared)
                         plugin->prepareToPlay(sampleRate, blockSize);
+                    if (!importedState.isEmpty() && !reaperImport::applyState(*plugin, importedState))
+                    {
+                        if (prepared)
+                            plugin->releaseResources();
+                        status = "The effect could not restore the copied settings.";
+                        return;
+                    }
                     if (hosted && prepared)
                         hosted->releaseResources();
                     hosted = std::move(plugin);

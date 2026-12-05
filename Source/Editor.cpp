@@ -1,5 +1,6 @@
 #include "Processor.h"
 #include "EffectCatalog.h"
+#include "ReaperImport.h"
 
 namespace
 {
@@ -17,7 +18,25 @@ juce::PropertiesFile::Options actionSettings()
     return options;
 }
 
-class WrapEditor final : public juce::AudioProcessorEditor, private juce::Timer, private juce::ListBoxModel
+class ImportTarget final : public juce::TextButton, public juce::DragAndDropTarget
+{
+public:
+    std::function<void(const juce::String&)> onEffectDropped;
+
+    bool isInterestedInDragSource(const SourceDetails& source) override
+    {
+        return isEnabled() && source.description.toString().startsWith("yodo-track-fx:");
+    }
+
+    void itemDropped(const SourceDetails& source) override
+    {
+        if (isInterestedInDragSource(source) && onEffectDropped)
+            onEffectDropped(source.description.toString().substring(14));
+    }
+};
+
+class WrapEditor final : public juce::AudioProcessorEditor, private juce::Timer, private juce::ListBoxModel,
+                         public juce::DragAndDropContainer, public juce::FileDragAndDropTarget
 {
 public:
     explicit WrapEditor(WrapProcessor& processor)
@@ -61,6 +80,9 @@ public:
         browserStatus.setColour(juce::Label::textColourId, cream);
         loadEffect.onClick = [this] { loadSelectedEffect(); };
         configure(folder, "Browse VST3 Folder...", [this] { chooseFolder(); });
+        configure(trackFx, "Track FX...", [this] { browseTrackEffects(); });
+        configure(importTarget, "Drop FX Here", [this] { browseTrackEffects(); });
+        importTarget.onEffectDropped = [this](const juce::String& guid) { copyTrackEffect(guid); };
         configure(saveA, "Save A", [this] { wrap.save(0); });
         configure(saveB, "Save B", [this] { wrap.save(1); });
         configure(slotA, "A", [this] { wrap.recall(0); });
@@ -94,7 +116,7 @@ public:
         empty.setJustificationType(juce::Justification::centred);
 
         setResizable(true, true);
-        setResizeLimits(600, 500, 3000, 2000);
+        setResizeLimits(600, 560, 3000, 2000);
         setSize(1060, 620);
         refresh();
         startTimerHz(15);
@@ -126,10 +148,14 @@ public:
         browser.setBounds(body);
         auto catalog = browser.getLocalBounds().reduced(16);
         auto filters = catalog.removeFromTop(34);
-        category.setBounds(filters.removeFromRight(juce::jmin(160, filters.getWidth() / 3)));
-        filters.removeFromRight(8);
-        formatFilter.setBounds(filters.removeFromRight(juce::jmin(112, filters.getWidth() / 3)));
-        search.setBounds(filters.withTrimmedRight(8));
+        if (!trackBrowser)
+        {
+            category.setBounds(filters.removeFromRight(juce::jmin(160, filters.getWidth() / 3)));
+            filters.removeFromRight(8);
+            formatFilter.setBounds(filters.removeFromRight(juce::jmin(112, filters.getWidth() / 3)));
+            filters.removeFromRight(8);
+        }
+        search.setBounds(filters);
         catalog.removeFromTop(8);
         auto footer = catalog.removeFromBottom(34);
         loadEffect.setBounds(footer.removeFromRight(110).reduced(0, 3));
@@ -139,6 +165,7 @@ public:
         title.setBounds(sidebar.removeFromTop(34));
         layoutRow(sidebar, browse);
         layoutRow(sidebar, folder);
+        layoutRow(sidebar, trackFx, &importTarget);
         sidebar.removeFromTop(12);
         layoutRow(sidebar, saveA, &saveB);
         layoutRow(sidebar, slotA, &slotB);
@@ -229,7 +256,7 @@ private:
         }
 
         for (juce::Component* component : std::initializer_list<juce::Component*>{
-                 &title, &browse, &folder, &saveA, &saveB, &slotA, &slotB,
+                 &title, &browse, &folder, &trackFx, &importTarget, &saveA, &saveB, &slotA, &slotB,
                  &learnA, &learnB, &finish, &levels, &match, &original, &blind, &exportPreset, &replace, &setAction, &status })
             component->setVisible(!view.blind);
         if (view.blind && browser.isVisible())
@@ -241,6 +268,8 @@ private:
 
         browse.setEnabled(!view.loading);
         folder.setEnabled(!view.loading);
+        trackFx.setEnabled(!view.loading && wrap.reaper().canReadTracks());
+        importTarget.setEnabled(!view.loading && !view.blind);
         for (auto* button : { &saveA, &saveB, &original })
             button->setEnabled(view.loaded && !view.loading);
         slotA.setEnabled(view.loaded && !view.loading && view.saved[0]);
@@ -386,8 +415,125 @@ private:
         refresh();
     }
 
+    void setTrackBrowser(bool tracks)
+    {
+        trackBrowser = tracks;
+        category.setVisible(!tracks);
+        formatFilter.setVisible(!tracks);
+        search.setTextToShowWhenEmpty(tracks ? "Search tracks or effects" : "Search by name, company or category",
+                                     cream.withAlpha(0.65f));
+        loadEffect.setButtonText(tracks ? "Copy Effect" : "Load Effect");
+        resized();
+    }
+
+    void browseTrackEffects()
+    {
+        if (!wrap.reaper().canReadTracks())
+            return importMessage("Drop a single-effect REAPER FX chain (.RfxChain) onto this window.");
+        trackEntries = wrap.reaper().trackEffects();
+        setTrackBrowser(true);
+        search.clear();
+        filterEffects();
+        showBrowser(true);
+        if (search.isShowing())
+            search.grabKeyboardFocus();
+    }
+
+    bool isInterestedInFileDrag(const juce::StringArray& files) override
+    {
+        const auto view = wrap.view();
+        return !view.blind && !view.loading && files.size() == 1
+            && juce::File(files[0]).hasFileExtension("RfxChain");
+    }
+
+    void filesDropped(const juce::StringArray& files, int, int) override
+    {
+        if (!isInterestedInFileDrag(files))
+            return;
+        const juce::File file(files[0]);
+        if (!file.existsAsFile() || file.getSize() > 16 * 1024 * 1024)
+            return importMessage("The FX chain file could not be read.");
+        import(reaperImport::readEffect(file.loadFileAsString()));
+    }
+
+    void importMessage(const juce::String& message)
+    {
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "Copy Effect", message);
+    }
+
+    void copyTrackEffect(const juce::String& guid)
+    {
+        const auto view = wrap.view();
+        if (view.blind || view.loading || guid.isEmpty())
+            return;
+        const auto chunk = wrap.reaper().trackStateForEffect(guid);
+        if (chunk.isEmpty())
+            return importMessage("REAPER could not read that track's FX state. Refresh the Track FX list and try again.");
+        import(reaperImport::readEffect(chunk, guid));
+    }
+
+    void import(std::optional<reaperImport::Effect> source)
+    {
+        if (!source)
+            return importMessage("The source needs one supported AU or VST3 effect with readable settings.");
+        const auto formatName = source->format;
+        for (auto* format : wrap.formats().getFormats())
+        {
+            if (format->getName() != formatName)
+                continue;
+            if (formatName == "AudioUnit")
+            {
+                juce::PluginDescription description;
+                description.name = format->getNameOfPluginFromIdentifier(source->identifier);
+                description.pluginFormatName = formatName;
+                description.fileOrIdentifier = source->identifier;
+                if (!format->fileMightContainThisPluginType(source->identifier))
+                    break;
+                showBrowser(false);
+                wrap.importEffect(description, std::move(source->state));
+                return;
+            }
+
+            auto paths = format->getDefaultLocationsToSearch();
+            if (lastVstFolder.isDirectory())
+                paths.add(lastVstFolder.getFullPathName());
+            auto found = format->searchPathsForPlugins(paths, true, true);
+            if (juce::File::isAbsolutePath(source->identifier) && juce::File(source->identifier).exists())
+                found.addIfNotAlreadyThere(source->identifier);
+            const auto filename = source->identifier.fromLastOccurrenceOf("/", false, false);
+            juce::OwnedArray<juce::PluginDescription> choices;
+            for (const auto& identifier : found)
+                if (juce::File(identifier).getFileName().equalsIgnoreCase(filename))
+                    format->findAllTypesForFile(choices, identifier);
+
+            const juce::PluginDescription* match = nullptr;
+            for (const auto* choice : choices)
+            {
+                if (choice->isInstrument || choice->name == JucePlugin_Name)
+                    continue;
+                if (choices.size() == 1 || choice->name == source->name
+                    || choice->name + " (" + choice->manufacturerName + ")" == source->name)
+                {
+                    if (match)
+                        return importMessage("More than one installed VST3 matches this effect.");
+                    match = choice;
+                }
+            }
+            if (match)
+            {
+                showBrowser(false);
+                wrap.importEffect(*match, std::move(source->state));
+                return;
+            }
+        }
+        importMessage("The source effect is unavailable or cannot be identified uniquely.");
+    }
+
     void browseEffects(const juce::File& customFolder)
     {
+        setTrackBrowser(false);
+        if (customFolder.isDirectory())
+            lastVstFolder = customFolder;
         const auto home = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
 #if JUCE_MAC
         const auto resourcePath = home.getChildFile("Library/Application Support/REAPER");
@@ -429,7 +575,15 @@ private:
         auto words = juce::StringArray::fromTokens(search.getText().trim(), false);
         words.removeEmptyStrings();
         rows.clear();
-        for (size_t i = 0; i < entries.size(); ++i)
+        if (trackBrowser)
+            for (size_t i = 0; i < trackEntries.size(); ++i)
+            {
+                const auto text = trackEntries[i].track + " " + trackEntries[i].name;
+                if (std::all_of(words.begin(), words.end(), [&text](const auto& word)
+                    { return text.containsIgnoreCase(word); }))
+                    rows.push_back(i);
+            }
+        else for (size_t i = 0; i < entries.size(); ++i)
         {
             const auto& entry = entries[i];
             if (matchesFormat(entry)
@@ -442,8 +596,10 @@ private:
         if (!rows.empty())
             results.selectRow(0, true);
         loadEffect.setEnabled(!rows.empty());
-        browserStatus.setText(rows.empty() ? (entries.empty() ? "No effects found" : "No matching effects")
-                                           : juce::String(static_cast<int>(rows.size())) + " effects",
+        const bool emptyList = trackBrowser ? trackEntries.empty() : entries.empty();
+        browserStatus.setText(rows.empty() ? (emptyList ? "No effects found" : "No matching effects")
+                                           : trackBrowser ? "Drag to Drop FX Here or double-click to copy"
+                                                          : juce::String(static_cast<int>(rows.size())) + " effects",
                               juce::dontSendNotification);
         results.repaint();
     }
@@ -454,29 +610,54 @@ private:
     {
         if (!juce::isPositiveAndBelow(row, getNumRows()))
             return;
-        const auto& entry = entries[rows[static_cast<size_t>(row)]];
+        const auto index = rows[static_cast<size_t>(row)];
         graphics.fillAll(selected ? panel.brighter(0.15f) : panel);
         auto area = juce::Rectangle<int>(0, 0, width, height).reduced(9, 3);
         graphics.setColour(selected ? gold : cream);
         graphics.setFont(juce::FontOptions(15.0f));
-        graphics.drawFittedText(entry.name, area.removeFromTop(20), juce::Justification::centredLeft, 1);
-        juce::StringArray details { entry.format->getName(), entry.company, entry.categories.joinIntoString(", ") };
-        details.removeEmptyStrings();
+        juce::String name, detail;
+        if (trackBrowser)
+        {
+            name = trackEntries[index].name;
+            detail = trackEntries[index].track;
+        }
+        else
+        {
+            const auto& entry = entries[index];
+            name = entry.name;
+            juce::StringArray details { entry.format->getName(), entry.company, entry.categories.joinIntoString(", ") };
+            details.removeEmptyStrings();
+            detail = details.joinIntoString("  |  ");
+        }
+        graphics.drawFittedText(name, area.removeFromTop(20), juce::Justification::centredLeft, 1);
         graphics.setColour(cream.withAlpha(0.75f));
         graphics.setFont(juce::FontOptions(12.0f));
-        graphics.drawFittedText(details.joinIntoString("  |  "), area, juce::Justification::centredLeft, 1);
+        graphics.drawFittedText(detail, area, juce::Justification::centredLeft, 1);
     }
 
     void listBoxItemDoubleClicked(int row, const juce::MouseEvent&) override { loadEffectAt(row); }
     void returnKeyPressed(int row) override { loadEffectAt(row); }
     void deleteKeyPressed(int) override {}
 
+    juce::var getDragSourceDescription(const juce::SparseSet<int>& selection) override
+    {
+        if (!trackBrowser || selection.size() != 1 || !juce::isPositiveAndBelow(selection[0], getNumRows()))
+            return {};
+        return "yodo-track-fx:" + trackEntries[rows[static_cast<size_t>(selection[0])]].guid;
+    }
+
     void loadSelectedEffect() { loadEffectAt(results.getSelectedRow()); }
 
     void loadEffectAt(int row)
     {
-        if (juce::isPositiveAndBelow(row, getNumRows()) && !wrap.view().loading && !wrap.view().blind)
-            pickEffect(entries[rows[static_cast<size_t>(row)]]);
+        const auto view = wrap.view();
+        if (!juce::isPositiveAndBelow(row, getNumRows()) || view.loading || view.blind)
+            return;
+        const auto index = rows[static_cast<size_t>(row)];
+        if (trackBrowser)
+            copyTrackEffect(trackEntries[index].guid);
+        else
+            pickEffect(entries[index]);
     }
 
     void pickEffect(const effects::Entry& entry)
@@ -531,7 +712,8 @@ private:
     static constexpr int sidebarWidth = 250;
     WrapProcessor& wrap;
     juce::PropertiesFile settings;
-    bool replacementPending = false;
+    bool replacementPending = false, trackBrowser = false;
+    juce::File lastVstFolder;
     bool blindVisible = false;
     std::shared_ptr<juce::AudioPluginInstance> nativeInstance;
     std::unique_ptr<juce::AudioProcessorEditor> native;
@@ -544,10 +726,12 @@ private:
     juce::Label browserStatus;
     juce::TextButton loadEffect { "Load Effect" };
     std::vector<effects::Entry> entries;
+    std::vector<ReaperActions::TrackEffect> trackEntries;
+    ImportTarget importTarget;
     std::vector<size_t> rows;
     juce::String nativeFormat, nativeName;
     juce::Label title, levels, status, empty;
-    juce::TextButton browse, folder, saveA, saveB, slotA, slotB, learnA, learnB, finish,
+    juce::TextButton browse, folder, trackFx, saveA, saveB, slotA, slotB, learnA, learnB, finish,
                      match, original, blind, exportPreset, replace, setAction, one, two, reveal;
 };
 }

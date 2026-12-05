@@ -29,6 +29,14 @@ REAPER saves the effect identity, its current state, both snapshots, the measure
 
 The browser reads REAPER's FX category and developer tags from its standard resource directory (on macOS, `~/Library/Application Support/REAPER`). VST3 bundle metadata and the Audio Unit registry supply names and companies when available, and VST3 bundle categories fill in where REAPER has no category. Older VST3s with no metadata or REAPER cache entry appear under their bundle name. REAPER's separate custom FX folders are outside this integration.
 
+## Copy an effect from another REAPER track
+
+1. Open YODO Plugin Wrap and click **Track FX**. Search by track or effect name.
+2. Drag a VST3 or AU result onto **Drop FX Here**. You can also double-click the result or click **Copy Effect**.
+3. The wrapper opens an independent instance with the source effect’s current settings. The source track stays as it was. Save the copy to **A** or **B** if you want to compare it.
+
+You can also save a single effect as a REAPER `.RfxChain` file and drag that file into the wrapper. The picker reads main track FX. The native REAPER FX-chain drag uses REAPER’s own drop targets, so start a live track drag from the wrapper’s **Track FX** list.
+
 ## Match loudness
 
 1. Set a loop around a representative section of your track. Click **Learn A** and play the section. Learning recalls A and measures the hosted effect’s output before the wrapper applies any loudness adjustment.

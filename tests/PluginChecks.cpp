@@ -1,5 +1,6 @@
 #include "Processor.h"
 #include "EffectCatalog.h"
+#include "ReaperImport.h"
 
 #include <iostream>
 
@@ -91,6 +92,65 @@ struct CloseEditor
 };
 using EditorPtr = std::unique_ptr<juce::AudioProcessorEditor, CloseEditor>;
 
+juce::String reaperVstChain(const juce::MemoryBlock& preset)
+{
+    const auto* data = static_cast<const char*>(preset.getData());
+    const auto cid = juce::String::fromUTF8(data + 8, 32);
+    juce::MemoryInputStream list(preset, false);
+    list.setPosition(40);
+    const auto listOffset = list.readInt64();
+    list.setPosition(listOffset + 4);
+    const auto entries = list.readInt();
+    std::pair<int64_t, int64_t> comp{}, ctrl{};
+    for (int i = 0; i < entries; ++i)
+    {
+        char tag[4]{};
+        list.read(tag, 4);
+        const auto offset = list.readInt64();
+        const auto size = list.readInt64();
+        if (std::memcmp(tag, "Comp", 4) == 0) comp = {offset, size};
+        if (std::memcmp(tag, "Cont", 4) == 0) ctrl = {offset, size};
+    }
+    juce::MemoryOutputStream state;
+    state.writeInt(1);
+    state.writeInt(0xfeed5eef);
+    for (int table = 0; table < 2; ++table)
+    {
+        state.writeInt(2);
+        state.writeInt64(1);
+        state.writeInt64(2);
+    }
+    state.writeInt(static_cast<int>(comp.second + ctrl.second + 16));
+    state.writeInt(1);
+    state.writeInt(0xffff);
+    state.writeInt(static_cast<int>(comp.second));
+    state.writeInt(1);
+    state.write(data + comp.first, static_cast<size_t>(comp.second));
+    state.writeInt(static_cast<int>(ctrl.second));
+    state.writeInt(0);
+    if (ctrl.second > 0) state.write(data + ctrl.first, static_cast<size_t>(ctrl.second));
+    return "BYPASS 0 0\n<VST \"VST3: Fixture (Example)\" \"Fixture Effect.vst3\" 0 \"\" 1{" + cid
+         + "} \"\"\n" + juce::Base64::toBase64(state.getData(), state.getDataSize()) + "\n>\nFXID {fixture}\nWAK 0 0\n";
+}
+
+juce::String reaperAuChain()
+{
+    const juce::String xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>"
+        "<key>data</key><data>AAAAAAAAAAAAAAACAAAAAEQ00YEAAAABNgAAAA==</data>"
+        "<key>type</key><integer>1635083896</integer>"
+        "<key>subtype</key><integer>1819304307</integer>"
+        "<key>manufacturer</key><integer>1634758764</integer>"
+        "<key>version</key><integer>0</integer><key>name</key><string>Copied</string></dict></plist>\n";
+    juce::MemoryOutputStream state;
+    state.writeInt(1001);
+    state.writeInt(static_cast<int>(xml.getNumBytesAsUTF8()));
+    state.write(xml.toRawUTF8(), xml.getNumBytesAsUTF8());
+    state.writeInt(1);
+    return "BYPASS 0 0\n<AU \"AU: AULowpass (Apple)\" \"Apple: AULowpass\" \"\" 1635083896 1819304307 1634758764\n"
+         + juce::Base64::toBase64(state.getData(), state.getDataSize()) + "\n>\nFXID {fixture}\nWAK 0 0\n";
+}
+
 class Checks final : private juce::Timer
 {
 public:
@@ -166,6 +226,12 @@ private:
             if (stage == 0 && !original.view().loading)
             {
                 checkBrowserMetadata();
+                const auto auChain = reaperAuChain();
+                const auto importedAu = reaperImport::readEffect("<TRACK\n<FXCHAIN\n" + auChain + ">\n>\n", "{FIXTURE}");
+                require(importedAu && importedAu->identifier == "AudioUnit:Effects/aufx,lpas,appl",
+                        "Could not read the native AU state from a REAPER track");
+                require(!reaperImport::readEffect(auChain + auChain), "Multi-effect chain must be rejected");
+                require(!reaperImport::readEffect(auChain, "{other}"), "Unrelated FX identity was accepted");
                 auto gain = std::dynamic_pointer_cast<Gain>(original.instance());
                 require(gain != nullptr, "Could not load gain fixture");
                 original.save(0);
@@ -257,7 +323,8 @@ private:
                     if (format->getName() == "VST3")
                         format->findAllTypesForFile(effects, externalPath);
                 require(!effects.isEmpty(), "VST3 effect was not discovered");
-                restored.load(*effects[0]);
+                externalDescription = *effects[0];
+                restored.load(externalDescription);
                 ++stage;
             }
             if (stage == 2 && !restored.view().loading)
@@ -272,13 +339,29 @@ private:
                 auto editor = EditorPtr(restored.createEditorIfNeeded());
                 require(editor != nullptr && effect->getActiveEditor() != nullptr,
                         "Nested VST3 editor was not embedded");
-                complete(true);
+                const auto imported = reaperImport::readEffect(reaperVstChain(preset), "{fixture}");
+                require(imported && imported->identifier == "Fixture Effect.vst3",
+                        "Could not read the component and controller state from a REAPER VST3 block");
+                original.importEffect(externalDescription, imported->state);
+                stage = 4;
             }
             if (stage == 3 && !restored.view().loading)
             {
                 const auto preset = restored.exportAudioUnitPreset();
                 require(preset.getSize() > 8 && std::memcmp(preset.getData(), "bplist00", 8) == 0,
                         "Apple AULowpass did not export a native AU preset");
+                const auto imported = reaperImport::readEffect(reaperAuChain());
+                require(imported && restored.instance() && reaperImport::applyState(*restored.instance(), imported->state),
+                        "Apple AULowpass did not accept the copied state");
+                require(restored.exportAudioUnitPreset() != preset, "AU import did not change the stored AU settings");
+                complete(true);
+            }
+            if (stage == 4 && !original.view().loading)
+            {
+                require(original.instance() && original.instance()->getName() != "Gain fixture",
+                        "The wrapper did not apply the copied VST3 state");
+                require(original.exportVst3Preset() == restored.exportVst3Preset(),
+                        "The imported VST3 settings differ from the source effect");
                 complete(true);
             }
         }
@@ -298,6 +381,7 @@ private:
 
     WrapProcessor original, restored;
     juce::String externalPath;
+    juce::PluginDescription externalDescription;
     int ticks = 0, stage = 0;
 };
 class TestApp final : public juce::JUCEApplication
