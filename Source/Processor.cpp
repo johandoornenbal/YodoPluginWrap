@@ -1,6 +1,11 @@
 #include "Processor.h"
 #include "ReaperImport.h"
 
+namespace
+{
+constexpr std::array<const char*, WrapProcessor::slotCount> slotTags { "A", "B", "C" };
+}
+
 WrapProcessor::WrapProcessor()
     : AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
                                      .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
@@ -88,12 +93,18 @@ void WrapProcessor::process(juce::AudioBuffer<float>& audio, juce::MidiBuffer& m
     if (!hosted || !prepared)
         return;
 
-    const auto& a = session.slots[0].lufs;
-    const auto& b = session.slots[1].lufs;
-    const auto gain = session.matching && session.active >= 0 && a && b
-        ? juce::Decibels::decibelsToGain(static_cast<float>(
-              juce::jmax(-24.0, std::min(*a, *b) - (session.active == 0 ? *a : *b))))
-        : 1.0f;
+    float gain = 1.0f;
+    if (session.matching && session.active >= 0)
+    {
+        if (const auto& active = session.slots[static_cast<size_t>(session.active)].lufs)
+        {
+            double target = *active;
+            for (const auto& slot : session.slots)
+                if (slot.lufs)
+                    target = std::min(target, *slot.lufs);
+            gain = juce::Decibels::decibelsToGain(static_cast<float>(juce::jmax(-24.0, target - *active)));
+        }
+    }
 
     hosted->setPlayHead(getPlayHead());
     for (int offset = 0; offset < audio.getNumSamples(); offset += blockSize)
@@ -141,10 +152,14 @@ std::shared_ptr<juce::AudioPluginInstance> WrapProcessor::instance() const
 WrapProcessor::View WrapProcessor::view() const
 {
     const juce::ScopedLock lock(getCallbackLock());
-    return { hosted != nullptr, loading, session.matching, session.original, blindChoice >= 0,
-             session.active, learning, blindChoice, meter.seconds(),
-             { session.slots[0].saved, session.slots[1].saved },
-             { session.slots[0].lufs, session.slots[1].lufs }, status };
+    View result { hosted != nullptr, loading, session.matching, session.original, blindChoice >= 0,
+                  session.active, learning, blindChoice, meter.seconds(), {}, {}, status };
+    for (size_t i = 0; i < session.slots.size(); ++i)
+    {
+        result.saved[i] = session.slots[i].saved;
+        result.lufs[i] = session.slots[i].lufs;
+    }
+    return result;
 }
 
 void WrapProcessor::load(const juce::PluginDescription& description)
@@ -278,7 +293,7 @@ void WrapProcessor::changed()
 void WrapProcessor::save(int index)
 {
     const juce::ScopedLock lock(getCallbackLock());
-    if (!hosted || loading || blindChoice >= 0)
+    if (!hosted || loading || blindChoice >= 0 || !juce::isPositiveAndBelow(index, slotCount))
         return;
     stopLearning();
     auto& slot = session.slots[static_cast<size_t>(index)];
@@ -293,8 +308,15 @@ void WrapProcessor::save(int index)
 void WrapProcessor::recall(int index)
 {
     const juce::ScopedLock lock(getCallbackLock());
+    if (!hosted || loading || blindChoice >= 0 || !juce::isPositiveAndBelow(index, slotCount))
+        return;
+    recallSlot(index);
+}
+
+void WrapProcessor::recallSlot(int index)
+{
     const auto& slot = session.slots[static_cast<size_t>(index)];
-    if (!hosted || loading || !slot.saved)
+    if (!slot.saved)
         return;
     stopLearning();
     hosted->setStateInformation(slot.state.getData(), static_cast<int>(slot.state.getSize()));
@@ -307,9 +329,9 @@ void WrapProcessor::learn(int index)
 {
     const juce::ScopedLock lock(getCallbackLock());
     if (!hosted || !prepared || loading || blindChoice >= 0
-        || !session.slots[static_cast<size_t>(index)].saved)
+        || !juce::isPositiveAndBelow(index, slotCount) || !session.slots[static_cast<size_t>(index)].saved)
         return;
-    recall(index);
+    recallSlot(index);
     learning = index;
     meter.start();
     session.original = false;
@@ -358,22 +380,28 @@ void WrapProcessor::toggleOriginal()
 void WrapProcessor::beginBlind()
 {
     const juce::ScopedLock lock(getCallbackLock());
-    if (!hosted || loading || blindChoice >= 0 || !session.slots[0].saved || !session.slots[1].saved)
+    if (!hosted || loading || blindChoice >= 0 || learning >= 0
+        || !std::all_of(session.slots.begin(), session.slots.end(), [](const Slot& slot) { return slot.saved; }))
         return;
-    blindFirst = juce::Random::getSystemRandom().nextInt(2);
+
+    juce::Random random;
+    for (int i = slotCount - 1; i > 0; --i)
+        std::swap(blindSlots[static_cast<size_t>(i)], blindSlots[static_cast<size_t>(random.nextInt(i + 1))]);
+
     session.original = false;
-    chooseBlind(0);
+    blindChoice = 0;
+    recallSlot(blindSlots.front());
 }
 
 void WrapProcessor::chooseBlind(int choice)
 {
     const juce::ScopedLock lock(getCallbackLock());
-    if (!hosted || loading || !session.slots[0].saved || !session.slots[1].saved)
+    if (!hosted || loading || blindChoice < 0 || blindChoice == choice
+        || !juce::isPositiveAndBelow(choice, slotCount))
         return;
-    if (blindChoice == choice)
-        return;
+
     blindChoice = choice;
-    recall(choice == 0 ? blindFirst : 1 - blindFirst);
+    recallSlot(blindSlots[static_cast<size_t>(choice)]);
 }
 
 void WrapProcessor::reveal()
@@ -444,7 +472,7 @@ void WrapProcessor::getStateInformation(juce::MemoryBlock& data)
         const auto& slot = snapshot.slots[i];
         if (!slot.saved)
             continue;
-        auto* child = xml.createNewChildElement(i == 0 ? "A" : "B");
+        auto* child = xml.createNewChildElement(slotTags[i]);
         if (slot.lufs)
             child->setAttribute("lufs", *slot.lufs);
         child->addTextElement(slot.state.toBase64Encoding());
@@ -462,14 +490,14 @@ void WrapProcessor::setStateInformation(const void* bytes, int size)
     if (const auto* description = xml->getChildByName("PLUGIN"))
         if (!next.description.loadFromXml(*description))
             return;
-    next.active = juce::jlimit(-1, 1, xml->getIntAttribute("active", -1));
+    next.active = juce::jlimit(-1, slotCount - 1, xml->getIntAttribute("active", -1));
     next.matching = xml->getBoolAttribute("matching", true);
     next.original = xml->getBoolAttribute("original");
     if (const auto* current = xml->getChildByName("Current"))
         if (!next.current.fromBase64Encoding(current->getAllSubText()))
             return;
     for (size_t i = 0; i < next.slots.size(); ++i)
-        if (const auto* child = xml->getChildByName(i == 0 ? "A" : "B"))
+        if (const auto* child = xml->getChildByName(slotTags[i]))
         {
             auto& slot = next.slots[i];
             slot.saved = slot.state.fromBase64Encoding(child->getAllSubText());

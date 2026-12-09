@@ -83,12 +83,14 @@ public:
         configure(trackFx, "Track FX...", [this] { browseTrackEffects(); });
         configure(importTarget, "Drop FX Here", [this] { browseTrackEffects(); });
         importTarget.onEffectDropped = [this](const juce::String& guid) { copyTrackEffect(guid); };
-        configure(saveA, "Save A", [this] { wrap.save(0); });
-        configure(saveB, "Save B", [this] { wrap.save(1); });
-        configure(slotA, "A", [this] { wrap.recall(0); });
-        configure(slotB, "B", [this] { wrap.recall(1); });
-        configure(learnA, "Learn A", [this] { wrap.learn(0); });
-        configure(learnB, "Learn B", [this] { wrap.learn(1); });
+        for (int i = 0; i < WrapProcessor::slotCount; ++i)
+        {
+            const auto letter = juce::String::charToString(static_cast<juce::juce_wchar>('A' + i));
+            configure(saveButtons[i], "Save " + letter, [this, i] { wrap.save(i); });
+            configure(slotButtons[i], letter, [this, i] { wrap.recall(i); });
+            configure(learnButtons[i], "Learn " + letter, [this, i] { wrap.learn(i); });
+            configure(blindButtons[i], juce::String(i + 1), [this, i] { wrap.chooseBlind(i); refresh(); });
+        }
         configure(finish, "Finish Learning", [this] { wrap.finish(); });
         configure(match, "LUFS Match", [this] { wrap.toggleMatching(); });
         configure(original, "Listen to Original", [this] { wrap.toggleOriginal(); });
@@ -101,8 +103,6 @@ public:
         configure(exportPreset, "Export Preset...", [this] { savePreset(); });
         configure(setAction, "Set Action...", [this] { configureReplacement(); });
         configure(replace, "Replace", [this] { replaceWrappedEffect(); });
-        configure(one, "1", [this] { wrap.chooseBlind(0); refresh(); });
-        configure(two, "2", [this] { wrap.chooseBlind(1); refresh(); });
         configure(reveal, "Reveal", [this] { wrap.reveal(); refresh(); });
         for (auto* label : { &title, &levels, &status, &empty })
         {
@@ -167,10 +167,10 @@ public:
         layoutRow(sidebar, folder);
         layoutRow(sidebar, trackFx, &importTarget);
         sidebar.removeFromTop(12);
-        layoutRow(sidebar, saveA, &saveB);
-        layoutRow(sidebar, slotA, &slotB);
+        layoutSlotRow(sidebar, saveButtons);
+        layoutSlotRow(sidebar, slotButtons);
         sidebar.removeFromTop(12);
-        layoutRow(sidebar, learnA, &learnB);
+        layoutSlotRow(sidebar, learnButtons);
         layoutRow(sidebar, finish);
         levels.setBounds(sidebar.removeFromTop(31));
         layoutRow(sidebar, match);
@@ -181,11 +181,12 @@ public:
         layoutRow(sidebar, replace, &setAction);
         status.setBounds(sidebar);
 
-        auto choices = getLocalBounds().withSizeKeepingCentre(280, 46);
-        one.setBounds(choices.removeFromLeft(76));
-        choices.removeFromLeft(8);
-        two.setBounds(choices.removeFromLeft(76));
-        choices.removeFromLeft(8);
+        auto choices = getLocalBounds().withSizeKeepingCentre(364, 46);
+        for (auto& button : blindButtons)
+        {
+            button.setBounds(choices.removeFromLeft(76));
+            choices.removeFromLeft(8);
+        }
         reveal.setBounds(choices);
     }
 
@@ -213,6 +214,19 @@ private:
         else
         {
             left.setBounds(row);
+        }
+    }
+
+    static void layoutSlotRow(juce::Rectangle<int>& sidebar,
+                              std::array<juce::TextButton, WrapProcessor::slotCount>& buttons)
+    {
+        auto row = sidebar.removeFromTop(34).withTrimmedBottom(5);
+        constexpr int gap = 6;
+        const int width = (row.getWidth() - gap * (WrapProcessor::slotCount - 1)) / WrapProcessor::slotCount;
+        for (auto& button : buttons)
+        {
+            button.setBounds(row.removeFromLeft(width));
+            row.removeFromLeft(gap);
         }
     }
 
@@ -256,29 +270,44 @@ private:
         }
 
         for (juce::Component* component : std::initializer_list<juce::Component*>{
-                 &title, &browse, &folder, &trackFx, &importTarget, &saveA, &saveB, &slotA, &slotB,
-                 &learnA, &learnB, &finish, &levels, &match, &original, &blind, &exportPreset, &replace, &setAction, &status })
+                 &title, &browse, &folder, &trackFx, &importTarget, &finish, &levels,
+                 &match, &original, &blind, &exportPreset, &replace, &setAction, &status })
             component->setVisible(!view.blind);
         if (view.blind && browser.isVisible())
             showBrowser(false);
         viewport.setVisible(!view.blind && !browser.isVisible());
         empty.setVisible(!view.blind && !browser.isVisible() && !view.loaded);
-        for (auto* button : { &one, &two, &reveal })
-            button->setVisible(view.blind);
+        reveal.setVisible(view.blind);
 
         browse.setEnabled(!view.loading);
         folder.setEnabled(!view.loading);
         trackFx.setEnabled(!view.loading && wrap.reaper().canReadTracks());
         importTarget.setEnabled(!view.loading && !view.blind);
-        for (auto* button : { &saveA, &saveB, &original })
-            button->setEnabled(view.loaded && !view.loading);
-        slotA.setEnabled(view.loaded && !view.loading && view.saved[0]);
-        slotB.setEnabled(view.loaded && !view.loading && view.saved[1]);
-        learnA.setEnabled(slotA.isEnabled() && view.learning < 0);
-        learnB.setEnabled(slotB.isEnabled() && view.learning < 0);
+        const bool ready = view.loaded && !view.loading;
+        original.setEnabled(ready);
+        int savedCount = 0;
+        juce::StringArray readings;
+        for (int i = 0; i < WrapProcessor::slotCount; ++i)
+        {
+            if (view.saved[i])
+                ++savedCount;
+            saveButtons[i].setVisible(!view.blind);
+            slotButtons[i].setVisible(!view.blind);
+            learnButtons[i].setVisible(!view.blind);
+            blindButtons[i].setVisible(view.blind);
+            saveButtons[i].setEnabled(ready);
+            slotButtons[i].setEnabled(ready && view.saved[i]);
+            learnButtons[i].setEnabled(ready && view.saved[i] && view.learning < 0);
+            slotButtons[i].setToggleState(view.active == i, juce::dontSendNotification);
+            blindButtons[i].setToggleState(view.blindChoice == i, juce::dontSendNotification);
+
+            const auto letter = slotButtons[i].getButtonText();
+            const auto& lufs = view.lufs[i];
+            readings.add(letter + " " + (lufs ? juce::String(*lufs, 1) : juce::String("-")));
+        }
         finish.setEnabled(view.learning >= 0);
-        match.setEnabled(slotA.isEnabled() && slotB.isEnabled());
-        blind.setEnabled(slotA.isEnabled() && slotB.isEnabled() && view.learning < 0);
+        match.setEnabled(ready && savedCount >= 2);
+        blind.setEnabled(ready && savedCount == WrapProcessor::slotCount && view.learning < 0);
         const bool canExport = view.loaded && !view.loading && !view.blind
                             && (nativeFormat == "VST3" || nativeFormat == "AudioUnit");
         exportPreset.setEnabled(canExport);
@@ -286,19 +315,10 @@ private:
         setAction.setEnabled(!view.blind && wrap.reaper().available());
         replace.setEnabled(canExport && view.learning < 0 && !replacementPending
                            && wrap.reaper().lookup(settings.getValue("replacementCommand")) > 0);
-        slotA.setToggleState(view.active == 0, juce::dontSendNotification);
-        slotB.setToggleState(view.active == 1, juce::dontSendNotification);
         match.setToggleState(view.matching, juce::dontSendNotification);
         original.setToggleState(view.original, juce::dontSendNotification);
         original.setButtonText(view.original ? "Listening to Original" : "Listen to Original");
-        one.setToggleState(view.blindChoice == 0, juce::dontSendNotification);
-        two.setToggleState(view.blindChoice == 1, juce::dontSendNotification);
-        const auto formatLevel = [](const std::optional<double>& reading)
-        {
-            return reading ? juce::String(*reading, 1) + " LUFS" : juce::String("-");
-        };
-        levels.setText("A  " + formatLevel(view.lufs[0]) + "     B  " + formatLevel(view.lufs[1]),
-                       juce::dontSendNotification);
+        levels.setText(readings.joinIntoString("    ") + " LUFS", juce::dontSendNotification);
         status.setText(view.status + (view.learning >= 0 ? "\n" + juce::String(view.seconds, 1) + " s measured" : ""),
                        juce::dontSendNotification);
     }
@@ -731,8 +751,8 @@ private:
     std::vector<size_t> rows;
     juce::String nativeFormat, nativeName;
     juce::Label title, levels, status, empty;
-    juce::TextButton browse, folder, trackFx, saveA, saveB, slotA, slotB, learnA, learnB, finish,
-                     match, original, blind, exportPreset, replace, setAction, one, two, reveal;
+    juce::TextButton browse, folder, trackFx, finish, match, original, blind, exportPreset, replace, setAction, reveal;
+    std::array<juce::TextButton, WrapProcessor::slotCount> saveButtons, slotButtons, learnButtons, blindButtons;
 };
 }
 

@@ -158,8 +158,10 @@ public:
     {
         original.formats().addFormat(std::make_unique<TestFormat>());
         restored.formats().addFormat(std::make_unique<TestFormat>());
+        legacy.formats().addFormat(std::make_unique<TestFormat>());
         original.prepareToPlay(48000, 480);
         restored.prepareToPlay(48000, 480);
+        legacy.prepareToPlay(48000, 480);
         original.load(description());
         startTimer(20);
     }
@@ -237,59 +239,124 @@ private:
                 original.save(0);
                 gain->gain = 2.0f;
                 original.save(1);
-                require(std::abs(render(original) - 0.2f) < 0.001f, "Slot B was not audible");
-                for (int slot = 0; slot < 2; ++slot)
+                original.beginBlind();
+                require(!original.view().blind, "Blind comparison requires all three slots");
+                const auto measure = [this](int slot)
                 {
                     original.learn(slot);
                     render(original, 360);
                     original.finish();
-                }
+                };
+                measure(0);
+                measure(1);
+                juce::MemoryBlock twoSlotState;
+                original.getStateInformation(twoSlotState);
+                legacy.setStateInformation(twoSlotState.getData(), static_cast<int>(twoSlotState.getSize()));
+
+                gain->gain = 0.5f;
+                original.save(2);
+                measure(2);
 
                 const auto measured = original.view();
-                require(measured.lufs[0] && measured.lufs[1], "Both slots must learn independently");
-                require(std::abs(*measured.lufs[1] - *measured.lufs[0] - 6.0206) < 0.01,
+                require(measured.lufs[0] && measured.lufs[1] && measured.lufs[2],
+                        "All three slots must learn independently");
+                require(std::abs(*measured.lufs[1] - *measured.lufs[0] - 6.0206) < 0.01
+                        && std::abs(*measured.lufs[2] - *measured.lufs[0] + 6.0206) < 0.01,
                         "Learning must occur before compensation");
-                require(std::abs(render(original) - 0.1f) < 0.001f, "Louder slot was not level matched");
+                for (int slot = 0; slot < WrapProcessor::slotCount; ++slot)
+                {
+                    original.recall(slot);
+                    require(std::abs(render(original) - 0.05f) < 0.001f,
+                            "Slot did not match the quietest measurement");
+                }
                 original.toggleMatching();
 
-                // Both mappings must be reachable and each assignment must remain fixed until reveal.
-                std::array<bool, 2> seen{};
+                const std::array<float, 3> output { 0.1f, 0.2f, 0.05f };
+                std::array<int, 3> firstMapping {};
+                bool mappingChanged = false;
                 for (int trial = 0; trial < 64; ++trial)
                 {
                     original.beginBlind();
-                    const auto first = original.view().active;
-                    require(original.view().blind && original.view().blindChoice == 0
-                            && first >= 0 && first <= 1, "Blind mode did not select a slot");
-                    seen[static_cast<size_t>(first)] = true;
-                    original.chooseBlind(1);
-                    require(original.view().active == 1 - first, "Choice 2 did not select the other slot");
-                    original.chooseBlind(0);
-                    require(original.view().active == first, "Choice 1 mapping changed during a trial");
+                    require(original.view().blind && original.view().blindChoice == 0,
+                            "Blind mode did not start on choice 1");
+                    std::array<int, 3> mapping {};
+                    std::array<bool, 3> visited {};
+                    for (int choice = 0; choice < WrapProcessor::slotCount; ++choice)
+                    {
+                        original.chooseBlind(choice);
+                        const auto slot = original.view().active;
+                        require(juce::isPositiveAndBelow(slot, WrapProcessor::slotCount) && !visited[slot],
+                                "Blind choices must map to distinct saved slots");
+                        visited[slot] = true;
+                        mapping[choice] = slot;
+                        require(std::abs(render(original) - output[slot]) < 0.001f,
+                                "Blind choice did not recall its mapped settings");
+                    }
+                    if (trial == 0)
+                        firstMapping = mapping;
+                    mappingChanged |= mapping != firstMapping;
+                    for (int choice : { 1, 0, 2 })
+                    {
+                        original.chooseBlind(choice);
+                        require(original.view().active == mapping[choice], "Mapping changed during a trial");
+                    }
                     original.reveal();
-                    require(!original.view().blind && original.view().active == first, "Reveal changed the playing slot");
+                    require(!original.view().blind && original.view().active == mapping[2],
+                            "Reveal changed the playing slot");
                 }
-                require(seen[0] && seen[1], "Both mappings must be possible");
-                original.recall(1);
+                require(mappingChanged, "Blind mapping did not vary across trials");
+                original.recall(2);
                 original.toggleMatching();
                 juce::MemoryBlock state;
                 original.getStateInformation(state);
                 restored.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
                 ++stage;
             }
-            if (stage == 1 && !restored.view().loading)
+            if (stage == 1 && !restored.view().loading && !legacy.view().loading)
             {
+                const auto oldView = legacy.view();
+                require(oldView.loaded && oldView.active == 1 && oldView.saved[0] && oldView.saved[1]
+                            && !oldView.saved[2] && oldView.lufs[0] && oldView.lufs[1] && !oldView.lufs[2],
+                        "A two-slot project must restore with C empty");
+                require(std::abs(render(legacy) - 0.1f) < 0.001f, "Two-slot loudness matching changed");
+
                 const auto view = restored.view();
-                require(view.loaded && !view.blind && view.active == 1 && view.matching,
+                require(view.loaded && !view.blind && view.active == 2 && view.matching,
                         "Session did not restore the loaded effect or active slot");
-                require(view.lufs[0] && view.lufs[1], "Slot loudness did not restore");
+                require(view.lufs[0] && view.lufs[1] && view.lufs[2], "Slot loudness did not restore");
                 restored.toggleMatching();
-                require(std::abs(render(restored) - 0.2f) < 0.001f, "Restored effect state is wrong");
+                require(std::abs(render(restored) - 0.05f) < 0.001f, "Restored effect state is wrong");
                 restored.recall(0);
                 require(std::abs(render(restored) - 0.1f) < 0.001f, "Restored Slot A is wrong");
                 restored.recall(1);
                 require(std::abs(render(restored) - 0.2f) < 0.001f, "Restored Slot B is wrong");
+                restored.recall(2);
+                require(std::abs(render(restored) - 0.05f) < 0.001f, "Restored Slot C is wrong");
                 auto editor = EditorPtr(restored.createEditorIfNeeded());
                 require(editor != nullptr, "Wrapper editor could not open");
+                const auto findButton = [&editor](const juce::String& text) -> juce::TextButton*
+                {
+                    for (auto* child : editor->getChildren())
+                        if (auto* button = dynamic_cast<juce::TextButton*>(child))
+                            if (button->getButtonText() == text)
+                                return button;
+                    return nullptr;
+                };
+                auto* slotC = findButton("C");
+                auto* blind = findButton("Blind Compare");
+                auto* choiceThree = findButton("3");
+                auto* reveal = findButton("Reveal");
+                require(slotC && slotC->getToggleState() && blind && blind->isEnabled()
+                            && choiceThree && reveal, "Three-slot editor controls are missing");
+                blind->onClick();
+                require(choiceThree->isVisible() && !choiceThree->getBounds().isEmpty() && !slotC->isVisible(),
+                        "Blind mode did not show choice 3 and hide the slots");
+                choiceThree->onClick();
+                require(restored.view().blindChoice == 2 && choiceThree->getToggleState(),
+                        "Choice 3 did not switch the blind comparison");
+                reveal->onClick();
+                require(!restored.view().blind && !choiceThree->isVisible() && slotC->isVisible(),
+                        "Reveal did not restore the editor controls");
                 auto* browse = dynamic_cast<juce::TextButton*>(editor->findChildWithID("browse-effects"));
                 require(browse != nullptr, "Effect browser button is missing");
                 browse->onClick();
@@ -379,7 +446,7 @@ private:
         juce::MessageManager::getInstance()->stopDispatchLoop();
     }
 
-    WrapProcessor original, restored;
+    WrapProcessor original, restored, legacy;
     juce::String externalPath;
     juce::PluginDescription externalDescription;
     int ticks = 0, stage = 0;

@@ -28,6 +28,8 @@ public:
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override;
 
+    static constexpr int slotCount = 3;
+
     struct Slot
     {
         juce::MemoryBlock state;
@@ -39,8 +41,8 @@ public:
         bool loaded, loading, matching, original, blind;
         int active, learning, blindChoice;
         float seconds;
-        std::array<bool, 2> saved;
-        std::array<std::optional<double>, 2> lufs;
+        std::array<bool, slotCount> saved;
+        std::array<std::optional<double>, slotCount> lufs;
         juce::String status;
     };
     juce::AudioPluginFormatManager& formats() { return *manager; }
@@ -67,7 +69,7 @@ private:
     {
         juce::PluginDescription description;
         juce::MemoryBlock current;
-        std::array<Slot, 2> slots;
+        std::array<Slot, slotCount> slots;
         int active = -1;
         bool matching = true, original = false;
     };
@@ -76,6 +78,7 @@ private:
     void timerCallback() override;
     void updateLatency();
     void process(juce::AudioBuffer<float>&, juce::MidiBuffer&, bool bypass);
+    void recallSlot(int);
     void stopLearning();
     void changed();
 
@@ -89,7 +92,8 @@ private:
     bool loading = false, prepared = false;
     juce::String status;
     LoudnessMatch meter;
-    int learning = -1, blindChoice = -1, blindFirst = 0;
+    int learning = -1, blindChoice = -1;
+    std::array<int, slotCount> blindSlots { 0, 1, 2 };
     int latency = 0, writePosition = 0, blockSize = 512;
     double sampleRate = 44100;
     juce::AudioBuffer<float> delay, dry;

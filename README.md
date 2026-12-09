@@ -1,6 +1,6 @@
 # YODO Plugin Wrap
 
-A stereo VST3 wrapper for REAPER on Apple Silicon. Open an installed VST3 or Audio Unit effect, use its own editor, and compare two saved versions of its settings from the sidebar.
+A stereo VST3 wrapper for REAPER on Apple Silicon. Open an installed VST3 or Audio Unit effect, use its own editor, and compare three saved versions of its settings from the sidebar.
 
 ![YODO effect browser filtering VST3s by company, with categories in the results](docs/effect-browser.png)
 
@@ -19,13 +19,13 @@ A stereo VST3 wrapper for REAPER on Apple Silicon. Open an installed VST3 or Aud
 
 To install a bundle downloaded from the repository’s GitHub Actions build, extract the archive and run `bash scripts/build-sign-install-mac.sh --install-only "/path/to/YODO Plugin Wrap.vst3"` from the checkout.
 
-## Load an effect and save two settings
+## Load an effect and save three settings
 
 1. Click **Browse Effects** and type a plugin name, company or category to filter the results. Use the **All formats** and **All categories** menus to narrow the list and double-click an effect or press Enter to load it. Use **Browse VST3 Folder...** for a VST3 installed outside the standard directories. The hosted editor appears on the left. Resize the wrapper or scroll if the editor is larger than the available space.
-2. Dial in the first settings and click **Save A**. Adjust the effect for the alternative and click **Save B**.
-3. Click **A** or **B** to recall that snapshot. To keep subsequent edits, click the corresponding **Save** button again. Loading another effect starts a new pair of slots.
+2. Dial in the first settings and click **Save A**. Adjust the effect for each alternative and click **Save B** and **Save C**.
+3. Click **A**, **B**, or **C** to recall that snapshot. To keep subsequent edits, click the corresponding **Save** button again. Loading another effect starts a fresh set of slots.
 
-REAPER saves the effect identity, its current state, both snapshots, the measured loudness for each slot, and the comparison preferences with the project. The same effect must be installed when you re-open the project. If loading fails, the wrapper preserves the saved state. Restore the effect installation and reopen the project to recover it.
+REAPER saves the effect identity, its current state, the saved snapshots, the measured loudness for each slot, and the comparison preferences with the project. The same effect must be installed when you re-open the project. If loading fails, the wrapper preserves the saved state. Restore the effect installation and reopen the project to recover it.
 
 The browser reads REAPER's FX category and developer tags from its standard resource directory (on macOS, `~/Library/Application Support/REAPER`). VST3 bundle metadata and the Audio Unit registry supply names and companies when available, and VST3 bundle categories fill in where REAPER has no category. Older VST3s with no metadata or REAPER cache entry appear under their bundle name. REAPER's separate custom FX folders are outside this integration.
 
@@ -33,7 +33,7 @@ The browser reads REAPER's FX category and developer tags from its standard reso
 
 1. Open YODO Plugin Wrap and click **Track FX**. Search by track or effect name.
 2. Drag a VST3 or AU result onto **Drop FX Here**. You can also double-click the result or click **Copy Effect**.
-3. The wrapper opens an independent instance with the source effect’s current settings. The source track stays as it was. Save the copy to **A** or **B** if you want to compare it.
+3. The wrapper opens an independent instance with the source effect’s current settings. The source track stays as it was. Save the copy to **A**, **B**, or **C** if you want to compare it.
 
 You can also save a single effect as a REAPER `.RfxChain` file and drag that file into the wrapper. The picker reads main track FX. The native REAPER FX-chain drag uses REAPER’s own drop targets, so start a live track drag from the wrapper’s **Track FX** list.
 
@@ -41,13 +41,13 @@ You can also save a single effect as a REAPER `.RfxChain` file and drag that fil
 
 1. Set a loop around a representative section of your track. Click **Learn A** and play the section. Learning recalls A and measures the hosted effect’s output before the wrapper applies any loudness adjustment.
 2. Click **Finish Learning** after at least a few seconds of audible input or let it finish automatically after about 15 seconds of qualifying audio. Use a longer pass on dynamic material. Silence pauses the progress counter.
-3. Repeat with **Learn B**, using the same passage, playback level and duration. Both readings appear in LUFS. The original signal serves as the activity gate during learning.
-4. With **LUFS Match** on, the wrapper turns down the louder slot to the quieter slot’s measured level, by up to 24 dB. Gain stays at unity until both slots have a measurement. Re-saving a slot clears its old reading. If you edit a recalled slot in the hosted editor, save and learn it again before comparing.
-5. **Listen to Original** passes the wrapper input, aligned to the hosted effect’s reported latency, for a quick check. The A/B matching target is the quieter slot.
+3. Repeat with **Learn B** and **Learn C**, using the same passage, playback level and duration. The readings appear in LUFS. The original signal serves as the activity gate during learning.
+4. With **LUFS Match** on, the wrapper turns down each measured slot to the quietest measured slot’s level, by up to 24 dB. Unmeasured slots play at their original level. Re-saving a slot clears its old reading. If you edit a recalled slot in the hosted editor, save and learn it again before comparing.
+5. **Listen to Original** passes the wrapper input, aligned to the hosted effect’s reported latency, for a quick check.
 
 ## Blind comparison
 
-Save both slots, then click **Blind Compare**. The plugin editor and sidebar disappear. Each new session randomly assigns A and B to **1** and **2** with equal probability. The mapping stays fixed while you switch between the two numbers. **Reveal** restores the interface and highlights the slot you were hearing. Close any separate windows opened by the hosted effect before starting a blind trial.
+Save all three slots, then click **Blind Compare**. The plugin editor and sidebar disappear. Each new session randomly assigns A, B and C to **1**, **2** and **3**, with each slot appearing once. The mapping stays fixed while you switch between the three numbers. **Reveal** restores the interface and highlights the slot you were hearing. Close any separate windows opened by the hosted effect before starting a blind trial.
 
 ## Replace the wrapper with the winning effect
 
@@ -61,7 +61,7 @@ If REAPER rejects a native `.aupreset` file, the action can transfer its state t
 
 If the plugin is already installed, run `bash scripts/build-sign-install-mac.sh --install-reaper-action` to update just the action. The default destination is `~/Library/Application Support/REAPER/Scripts/YODO/PluginWrap/`. Set `REAPER_RESOURCE_PATH` to use a different resource folder.
 
-The wrapper is removed only after REAPER reports that it loaded the chosen preset. REAPER Undo restores the wrapper and its A/B slots. The export contains the hosted effect’s settings. The wrapper’s comparison gain and measurements are separate. Replacement supports the main track and master FX chains.
+The wrapper is removed only after REAPER reports that it loaded the chosen preset. REAPER Undo restores the wrapper and its A, B and C slots. The export contains the hosted effect’s settings. The wrapper’s comparison gain and measurements are separate. Replacement supports the main track and master FX chains.
 
 ## Compatibility
 
@@ -77,6 +77,6 @@ cmake --build build --parallel 3
 ctest --test-dir build --output-on-failure
 ```
 
-The tests cover loudness against libebur128, A/B capture and recall, matching, both randomized mappings, and project state restoration. To smoke-test a specific installed VST3, run the `plugin_checks` executable with the effect’s bundle path. On Linux, run GUI tests under a display server such as Xvfb.
+The tests cover loudness against libebur128, three-slot capture and recall, matching, one-to-one blind mappings, and project state restoration. To smoke-test a specific installed VST3, run the `plugin_checks` executable with the effect’s bundle path. On Linux, run GUI tests under a display server such as Xvfb.
 
 The build uses [JUCE 8](https://github.com/juce-framework/JUCE) under its available licensing terms. The loudness implementation uses the BS.1770 K-weighting design from libebur128. The vendored reference library and its license are in [third_party/libebur128](third_party/libebur128/LICENSE).
