@@ -132,7 +132,7 @@ public:
     void paint(juce::Graphics& graphics) override
     {
         graphics.fillAll(background);
-        if (!blindVisible)
+        if (blindCount == 0)
         {
             graphics.setColour(panel);
             graphics.fillRect(getLocalBounds().removeFromRight(sidebarWidth));
@@ -181,10 +181,10 @@ public:
         layoutRow(sidebar, replace, &setAction);
         status.setBounds(sidebar);
 
-        auto choices = getLocalBounds().withSizeKeepingCentre(364, 46);
-        for (auto& button : blindButtons)
+        auto choices = getLocalBounds().withSizeKeepingCentre(blindCount * 84 + 112, 46);
+        for (int i = 0; i < blindCount; ++i)
         {
-            button.setBounds(choices.removeFromLeft(76));
+            blindButtons[i].setBounds(choices.removeFromLeft(76));
             choices.removeFromLeft(8);
         }
         reveal.setBounds(choices);
@@ -244,9 +244,10 @@ private:
     void refresh()
     {
         const auto view = wrap.view();
-        if (blindVisible != view.blind)
+        if (blindCount != view.blindCount)
         {
-            blindVisible = view.blind;
+            blindCount = view.blindCount;
+            resized();
             repaint();
         }
         auto instance = view.blind ? nullptr : wrap.instance();
@@ -294,7 +295,7 @@ private:
             saveButtons[i].setVisible(!view.blind);
             slotButtons[i].setVisible(!view.blind);
             learnButtons[i].setVisible(!view.blind);
-            blindButtons[i].setVisible(view.blind);
+            blindButtons[i].setVisible(i < blindCount);
             saveButtons[i].setEnabled(ready);
             slotButtons[i].setEnabled(ready && view.saved[i]);
             learnButtons[i].setEnabled(ready && view.saved[i] && view.learning < 0);
@@ -307,7 +308,7 @@ private:
         }
         finish.setEnabled(view.learning >= 0);
         match.setEnabled(ready && savedCount >= 2);
-        blind.setEnabled(ready && savedCount == WrapProcessor::slotCount && view.learning < 0);
+        blind.setEnabled(ready && savedCount >= 2 && view.learning < 0);
         const bool canExport = view.loaded && !view.loading && !view.blind
                             && (nativeFormat == "VST3" || nativeFormat == "AudioUnit");
         exportPreset.setEnabled(canExport);
@@ -734,7 +735,7 @@ private:
     juce::PropertiesFile settings;
     bool replacementPending = false, trackBrowser = false;
     juce::File lastVstFolder;
-    bool blindVisible = false;
+    int blindCount = 0;
     std::shared_ptr<juce::AudioPluginInstance> nativeInstance;
     std::unique_ptr<juce::AudioProcessorEditor> native;
     juce::Viewport viewport;

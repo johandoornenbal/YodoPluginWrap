@@ -156,12 +156,11 @@ class Checks final : private juce::Timer
 public:
     explicit Checks(const juce::String& external) : externalPath(external)
     {
-        original.formats().addFormat(std::make_unique<TestFormat>());
-        restored.formats().addFormat(std::make_unique<TestFormat>());
-        legacy.formats().addFormat(std::make_unique<TestFormat>());
-        original.prepareToPlay(48000, 480);
-        restored.prepareToPlay(48000, 480);
-        legacy.prepareToPlay(48000, 480);
+        for (auto* processor : { &original, &restored, &legacy, &pairAC, &pairBC })
+        {
+            processor->formats().addFormat(std::make_unique<TestFormat>());
+            processor->prepareToPlay(48000, 480);
+        }
         original.load(description());
         startTimer(20);
     }
@@ -173,6 +172,32 @@ private:
     {
         if (!condition)
             throw std::runtime_error(message);
+    }
+
+    void checkBlindPair(WrapProcessor& processor, int first, int second)
+    {
+        bool sawFirst = false, sawSecond = false;
+        for (int trial = 0; trial < 48; ++trial)
+        {
+            processor.beginBlind();
+            const auto view = processor.view();
+            require(view.blind && view.blindCount == 2 && view.blindChoice == 0,
+                    "A saved pair must start with two blind choices");
+            require(view.active == first || view.active == second, "Blind mode recalled an empty slot");
+            sawFirst |= view.active == first;
+            sawSecond |= view.active == second;
+
+            processor.chooseBlind(1);
+            const int other = view.active == first ? second : first;
+            require(processor.view().active == other, "Choice 2 did not recall the other saved slot");
+            processor.chooseBlind(2);
+            require(processor.view().blindChoice == 1 && processor.view().active == other,
+                    "Choice 3 must be ignored for a pair");
+            processor.chooseBlind(0);
+            require(processor.view().active == view.active, "The blind pair changed during the trial");
+            processor.reveal();
+        }
+        require(sawFirst && sawSecond, "Both mappings of a saved pair must be possible");
     }
 
     void checkBrowserMetadata()
@@ -237,10 +262,10 @@ private:
                 auto gain = std::dynamic_pointer_cast<Gain>(original.instance());
                 require(gain != nullptr, "Could not load gain fixture");
                 original.save(0);
+                original.beginBlind();
+                require(!original.view().blind, "Blind comparison requires at least two slots");
                 gain->gain = 2.0f;
                 original.save(1);
-                original.beginBlind();
-                require(!original.view().blind, "Blind comparison requires all three slots");
                 const auto measure = [this](int slot)
                 {
                     original.learn(slot);
@@ -310,15 +335,30 @@ private:
                 juce::MemoryBlock state;
                 original.getStateInformation(state);
                 restored.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+                const auto loadPair = [&state](WrapProcessor& processor, const char* omitted)
+                {
+                    auto xml = WrapProcessor::getXmlFromBinary(state.getData(), static_cast<int>(state.getSize()));
+                    xml->removeChildElement(xml->getChildByName(omitted), true);
+                    juce::MemoryBlock pair;
+                    WrapProcessor::copyXmlToBinary(*xml, pair);
+                    processor.setStateInformation(pair.getData(), static_cast<int>(pair.getSize()));
+                };
+                loadPair(pairAC, "B");
+                loadPair(pairBC, "A");
                 ++stage;
             }
-            if (stage == 1 && !restored.view().loading && !legacy.view().loading)
+            if (stage == 1 && !restored.view().loading && !legacy.view().loading
+                && !pairAC.view().loading && !pairBC.view().loading)
             {
                 const auto oldView = legacy.view();
                 require(oldView.loaded && oldView.active == 1 && oldView.saved[0] && oldView.saved[1]
                             && !oldView.saved[2] && oldView.lufs[0] && oldView.lufs[1] && !oldView.lufs[2],
                         "A two-slot project must restore with C empty");
                 require(std::abs(render(legacy) - 0.1f) < 0.001f, "Two-slot loudness matching changed");
+
+                checkBlindPair(legacy, 0, 1);
+                checkBlindPair(pairAC, 0, 2);
+                checkBlindPair(pairBC, 1, 2);
 
                 const auto view = restored.view();
                 require(view.loaded && !view.blind && view.active == 2 && view.matching,
@@ -334,18 +374,18 @@ private:
                 require(std::abs(render(restored) - 0.05f) < 0.001f, "Restored Slot C is wrong");
                 auto editor = EditorPtr(restored.createEditorIfNeeded());
                 require(editor != nullptr, "Wrapper editor could not open");
-                const auto findButton = [&editor](const juce::String& text) -> juce::TextButton*
+                const auto findButton = [](const EditorPtr& target, const juce::String& text) -> juce::TextButton*
                 {
-                    for (auto* child : editor->getChildren())
+                    for (auto* child : target->getChildren())
                         if (auto* button = dynamic_cast<juce::TextButton*>(child))
                             if (button->getButtonText() == text)
                                 return button;
                     return nullptr;
                 };
-                auto* slotC = findButton("C");
-                auto* blind = findButton("Blind Compare");
-                auto* choiceThree = findButton("3");
-                auto* reveal = findButton("Reveal");
+                auto* slotC = findButton(editor, "C");
+                auto* blind = findButton(editor, "Blind Compare");
+                auto* choiceThree = findButton(editor, "3");
+                auto* reveal = findButton(editor, "Reveal");
                 require(slotC && slotC->getToggleState() && blind && blind->isEnabled()
                             && choiceThree && reveal, "Three-slot editor controls are missing");
                 blind->onClick();
@@ -357,6 +397,15 @@ private:
                 reveal->onClick();
                 require(!restored.view().blind && !choiceThree->isVisible() && slotC->isVisible(),
                         "Reveal did not restore the editor controls");
+                auto pairEditor = EditorPtr(pairAC.createEditorIfNeeded());
+                require(pairEditor != nullptr, "Two-slot editor could not open");
+                auto* pairBlind = findButton(pairEditor, "Blind Compare");
+                require(pairBlind && pairBlind->isEnabled(), "Blind Compare must be enabled for A/C");
+                pairBlind->onClick();
+                auto* pairSecond = findButton(pairEditor, "2");
+                auto* pairThird = findButton(pairEditor, "3");
+                require(pairSecond && pairSecond->isVisible() && pairThird && !pairThird->isVisible(),
+                        "The pair editor must show choice 2 and hide choice 3");
                 auto* browse = dynamic_cast<juce::TextButton*>(editor->findChildWithID("browse-effects"));
                 require(browse != nullptr, "Effect browser button is missing");
                 browse->onClick();
@@ -446,7 +495,7 @@ private:
         juce::MessageManager::getInstance()->stopDispatchLoop();
     }
 
-    WrapProcessor original, restored, legacy;
+    WrapProcessor original, restored, legacy, pairAC, pairBC;
     juce::String externalPath;
     juce::PluginDescription externalDescription;
     int ticks = 0, stage = 0;

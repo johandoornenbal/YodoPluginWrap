@@ -39,7 +39,7 @@ public:
     struct View
     {
         bool loaded, loading, matching, original, blind;
-        int active, learning, blindChoice;
+        int active, learning, blindChoice, blindCount;
         float seconds;
         std::array<bool, slotCount> saved;
         std::array<std::optional<double>, slotCount> lufs;
@@ -92,8 +92,8 @@ private:
     bool loading = false, prepared = false;
     juce::String status;
     LoudnessMatch meter;
-    int learning = -1, blindChoice = -1;
-    std::array<int, slotCount> blindSlots { 0, 1, 2 };
+    int learning = -1, blindChoice = -1, blindCount = 0;
+    std::array<int, slotCount> blindSlots {};
     int latency = 0, writePosition = 0, blockSize = 512;
     double sampleRate = 44100;
     juce::AudioBuffer<float> delay, dry;

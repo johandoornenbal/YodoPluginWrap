@@ -47,7 +47,7 @@ You can also save a single effect as a REAPER `.RfxChain` file and drag that fil
 
 ## Blind comparison
 
-Save all three slots, then click **Blind Compare**. The plugin editor and sidebar disappear. Each new session randomly assigns A, B and C to **1**, **2** and **3**, with each slot appearing once. The mapping stays fixed while you switch between the three numbers. **Reveal** restores the interface and highlights the slot you were hearing. Close any separate windows opened by the hosted effect before starting a blind trial.
+Save at least two slots, then click **Blind Compare**. The plugin editor and sidebar disappear. Each new session randomly assigns the saved slots to the numbered choices, with each slot appearing once. Any saved pair (A/B, A/C or B/C) uses **1** and **2**. With all three slots saved, **3** also appears. The mapping stays fixed while you switch between the numbers. **Reveal** restores the interface and highlights the slot you were hearing. Close any separate windows opened by the hosted effect before starting a blind trial.
 
 ## Replace the wrapper with the winning effect
 

@@ -153,7 +153,7 @@ WrapProcessor::View WrapProcessor::view() const
 {
     const juce::ScopedLock lock(getCallbackLock());
     View result { hosted != nullptr, loading, session.matching, session.original, blindChoice >= 0,
-                  session.active, learning, blindChoice, meter.seconds(), {}, {}, status };
+                  session.active, learning, blindChoice, blindChoice >= 0 ? blindCount : 0, meter.seconds(), {}, {}, status };
     for (size_t i = 0; i < session.slots.size(); ++i)
     {
         result.saved[i] = session.slots[i].saved;
@@ -380,12 +380,18 @@ void WrapProcessor::toggleOriginal()
 void WrapProcessor::beginBlind()
 {
     const juce::ScopedLock lock(getCallbackLock());
-    if (!hosted || loading || blindChoice >= 0 || learning >= 0
-        || !std::all_of(session.slots.begin(), session.slots.end(), [](const Slot& slot) { return slot.saved; }))
+    if (!hosted || loading || blindChoice >= 0 || learning >= 0)
+        return;
+
+    blindCount = 0;
+    for (int slot = 0; slot < slotCount; ++slot)
+        if (session.slots[static_cast<size_t>(slot)].saved)
+            blindSlots[static_cast<size_t>(blindCount++)] = slot;
+    if (blindCount < 2)
         return;
 
     juce::Random random;
-    for (int i = slotCount - 1; i > 0; --i)
+    for (int i = blindCount - 1; i > 0; --i)
         std::swap(blindSlots[static_cast<size_t>(i)], blindSlots[static_cast<size_t>(random.nextInt(i + 1))]);
 
     session.original = false;
@@ -397,7 +403,7 @@ void WrapProcessor::chooseBlind(int choice)
 {
     const juce::ScopedLock lock(getCallbackLock());
     if (!hosted || loading || blindChoice < 0 || blindChoice == choice
-        || !juce::isPositiveAndBelow(choice, slotCount))
+        || !juce::isPositiveAndBelow(choice, blindCount))
         return;
 
     blindChoice = choice;
