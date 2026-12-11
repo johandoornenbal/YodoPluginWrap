@@ -250,14 +250,16 @@ private:
             resized();
             repaint();
         }
-        auto instance = view.blind ? nullptr : wrap.instance();
-        if (instance != nativeInstance)
+        auto instance = wrap.instance();
+        // Preserve the hosted view while hidden. Some VST3s use view state
+        // during preset recall.
+        if (instance != nativeInstance && (nativeInstance || !view.blind))
         {
             closeNativeEditor();
-            nativeInstance = std::move(instance);
             nativeFormat.clear();
-            if (nativeInstance)
+            if (instance && !view.blind)
             {
+                nativeInstance = std::move(instance);
                 juce::PluginDescription description;
                 nativeInstance->fillInPluginDescription(description);
                 nativeFormat = description.pluginFormatName;

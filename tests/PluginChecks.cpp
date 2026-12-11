@@ -27,8 +27,8 @@ public:
     double getTailLengthSeconds() const override { return 0.0; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
-    bool hasEditor() const override { return false; }
-    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return true; }
+    juce::AudioProcessorEditor* createEditor() override { return new juce::GenericAudioProcessorEditor(*this); }
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram(int) override {}
@@ -401,11 +401,28 @@ private:
                 require(pairEditor != nullptr, "Two-slot editor could not open");
                 auto* pairBlind = findButton(pairEditor, "Blind Compare");
                 require(pairBlind && pairBlind->isEnabled(), "Blind Compare must be enabled for A/C");
+                auto pairInstance = pairAC.instance();
+                auto* hostedEditor = pairInstance->getActiveEditor();
+                require(hostedEditor != nullptr, "The pair fixture must have a hosted editor");
                 pairBlind->onClick();
                 auto* pairSecond = findButton(pairEditor, "2");
                 auto* pairThird = findButton(pairEditor, "3");
                 require(pairSecond && pairSecond->isVisible() && pairThird && !pairThird->isVisible(),
                         "The pair editor must show choice 2 and hide choice 3");
+                require(pairInstance->getActiveEditor() == hostedEditor,
+                        "A blind trial must keep the hosted editor alive");
+                const auto* hostedViewport = hostedEditor->findParentComponentOfClass<juce::Viewport>();
+                require(hostedViewport && !hostedViewport->isVisible(),
+                        "A blind trial must hide the hosted editor without destroying it");
+                pairSecond->onClick();
+                require(pairAC.view().blindChoice == 1 && pairInstance->getActiveEditor() == hostedEditor,
+                        "Switching blind choices must preserve the hosted editor");
+                auto* pairReveal = findButton(pairEditor, "Reveal");
+                require(pairReveal != nullptr, "The pair editor must have a Reveal button");
+                pairReveal->onClick();
+                require(!pairAC.view().blind && pairInstance->getActiveEditor() == hostedEditor
+                            && hostedViewport->isVisible(),
+                        "Reveal must reuse the hosted editor");
                 auto* browse = dynamic_cast<juce::TextButton*>(editor->findChildWithID("browse-effects"));
                 require(browse != nullptr, "Effect browser button is missing");
                 browse->onClick();
