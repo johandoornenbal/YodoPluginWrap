@@ -4,10 +4,23 @@
 namespace
 {
 constexpr std::array<const char*, WrapProcessor::slotCount> slotTags { "A", "B", "C" };
+
+juce::AudioProcessor::BusesLayout hostedLayout(juce::AudioProcessor& plugin, bool sidechain)
+{
+    auto layout = plugin.getBusesLayout();
+    for (auto* buses : { &layout.inputBuses, &layout.outputBuses })
+        for (int i = 0; i < buses->size(); ++i)
+            buses->set(i, i == 0 ? juce::AudioChannelSet::stereo() : juce::AudioChannelSet::disabled());
+    if (sidechain && layout.inputBuses.size() > 1)
+        layout.inputBuses.set(1, juce::AudioChannelSet::stereo());
+    return layout;
+}
+
 }
 
 WrapProcessor::WrapProcessor()
     : AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
+                                     .withInput("Sidechain", juce::AudioChannelSet::stereo(), true)
                                      .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       manager(std::make_shared<juce::AudioPluginFormatManager>())
 {
@@ -27,7 +40,9 @@ WrapProcessor::~WrapProcessor()
 bool WrapProcessor::isBusesLayoutSupported(const BusesLayout& layout) const
 {
     return layout.getMainInputChannelSet() == juce::AudioChannelSet::stereo()
-        && layout.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+        && layout.getMainOutputChannelSet() == juce::AudioChannelSet::stereo()
+        && layout.inputBuses.size() == 2
+        && (layout.inputBuses[1].isDisabled() || layout.inputBuses[1] == juce::AudioChannelSet::stereo());
 }
 
 double WrapProcessor::getTailLengthSeconds() const
@@ -45,6 +60,7 @@ void WrapProcessor::prepareToPlay(double rate, int size)
     meter.prepare(rate);
     learning = -1;
     dry.setSize(2, blockSize);
+    sidechainScratch.setSize(2, blockSize);
     hostedMidi.ensureSize(4096);
     if (hosted)
     {
@@ -128,8 +144,18 @@ void WrapProcessor::process(juce::AudioBuffer<float>& audio, juce::MidiBuffer& m
 
         if (!bypass)
         {
-            float* channels[] { audio.getWritePointer(0, offset), audio.getWritePointer(1, offset) };
-            juce::AudioBuffer<float> wet(channels, 2, length);
+            float* channels[] { audio.getWritePointer(0, offset), audio.getWritePointer(1, offset),
+                                sidechainScratch.getWritePointer(0), sidechainScratch.getWritePointer(1) };
+            if (session.sidechain)
+            {
+                const auto input = getBusBuffer(audio, true, 1);
+                for (int channel = 0; channel < 2; ++channel)
+                    if (channel < input.getNumChannels())
+                        sidechainScratch.copyFrom(channel, 0, input, channel, offset, length);
+                    else
+                        sidechainScratch.clear(channel, 0, length);
+            }
+            juce::AudioBuffer<float> wet(channels, session.sidechain ? 4 : 2, length);
             hostedMidi.clear();
             hosted->processBlock(wet, hostedMidi);
             if (learning >= 0)
@@ -142,7 +168,8 @@ void WrapProcessor::process(juce::AudioBuffer<float>& audio, juce::MidiBuffer& m
             for (int channel = 0; channel < 2; ++channel)
                 audio.copyFrom(channel, offset, dry, channel, 0, length);
         else if (gain != 1.0f)
-            audio.applyGain(offset, length, gain);
+            for (int channel = 0; channel < 2; ++channel)
+                audio.applyGain(channel, offset, length, gain);
     }
 }
 
@@ -156,7 +183,7 @@ WrapProcessor::View WrapProcessor::view() const
 {
     const juce::ScopedLock lock(getCallbackLock());
     View result { hosted != nullptr, loading, session.matching, session.original, blindChoice >= 0,
-                  session.active, learning, blindChoice, blindChoice >= 0 ? blindCount : 0, meter.seconds(), {}, {}, status };
+                  session.sidechain, sidechainAvailable, session.active, learning, blindChoice, blindChoice >= 0 ? blindCount : 0, meter.seconds(), {}, {}, status };
     for (size_t i = 0; i < session.slots.size(); ++i)
     {
         result.saved[i] = session.slots[i].saved;
@@ -254,11 +281,14 @@ void WrapProcessor::loadSession(Session next, bool restoring, unsigned restoreRe
                         return;
                     }
 
-                    auto layout = plugin->getBusesLayout();
-                    for (auto* buses : { &layout.inputBuses, &layout.outputBuses })
-                        for (int i = 0; i < buses->size(); ++i)
-                            buses->set(i, i == 0 ? juce::AudioChannelSet::stereo()
-                                                : juce::AudioChannelSet::disabled());
+                    const bool supportsSidechain = plugin->getBusCount(true) > 1
+                        && plugin->checkBusesLayoutSupported(hostedLayout(*plugin, true));
+                    const auto layout = hostedLayout(*plugin, next.sidechain);
+                    if (next.sidechain && !supportsSidechain)
+                    {
+                        status = "This effect cannot use a stereo sidechain in the wrapper.";
+                        return;
+                    }
                     if (layout.inputBuses.isEmpty() || layout.outputBuses.isEmpty()
                         || !plugin->setBusesLayout(layout))
                     {
@@ -282,6 +312,7 @@ void WrapProcessor::loadSession(Session next, bool restoring, unsigned restoreRe
                     if (hosted && prepared)
                         hosted->releaseResources();
                     hosted = std::move(plugin);
+                    sidechainAvailable = supportsSidechain;
                     session = std::move(next);
                     blindChoice = -1;
                     stopLearning();
@@ -387,6 +418,34 @@ void WrapProcessor::toggleOriginal()
     changed();
 }
 
+void WrapProcessor::toggleSidechain()
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    if (!hosted || !sidechainAvailable || loading || learning >= 0 || blindChoice >= 0)
+        return;
+
+    const bool enable = !session.sidechain;
+    if (prepared)
+        hosted->releaseResources();
+    const bool configured = hosted->setBusesLayout(hostedLayout(*hosted, enable));
+    if (prepared)
+    {
+        hosted->setRateAndBufferSizeDetails(sampleRate, blockSize);
+        hosted->prepareToPlay(sampleRate, blockSize);
+    }
+    updateLatency();
+    if (!configured)
+    {
+        status = "Could not change the sidechain layout.";
+        return;
+    }
+    session.sidechain = enable;
+    for (auto& slot : session.slots)
+        slot.lufs.reset();
+    status = enable ? "Sidechain enabled. Route the key to inputs 3/4." : "Sidechain disabled.";
+    changed();
+}
+
 void WrapProcessor::beginBlind()
 {
     const juce::ScopedLock lock(getCallbackLock());
@@ -469,6 +528,10 @@ void WrapProcessor::checkWrapRequest()
     }
 
     const auto guid = stream->readNextLine().trim();
+    const auto chunkStart = stream->getPosition();
+    const bool sidechain = stream->readNextLine().trim() == "stereo-sidechain";
+    if (!sidechain)
+        stream->setPosition(chunkStart);
     auto source = reaperImport::readEffect(stream->readEntireStreamAsString(), guid);
     if (!source || guid.isEmpty())
     {
@@ -483,6 +546,7 @@ void WrapProcessor::checkWrapRequest()
     }
     Session next;
     next.description = *match;
+    next.sidechain = sidechain;
     loadSession(std::move(next), false, 0, std::move(source->state), token);
 }
 
@@ -516,6 +580,7 @@ void WrapProcessor::getStateInformation(juce::MemoryBlock& data)
     juce::XmlElement xml("YodoPluginWrap");
     xml.setAttribute("active", snapshot.active);
     xml.setAttribute("matching", snapshot.matching);
+    xml.setAttribute("sidechain", snapshot.sidechain);
     xml.setAttribute("original", snapshot.original);
     if (snapshot.description.name.isNotEmpty())
         xml.addChildElement(snapshot.description.createXml().release());
@@ -545,6 +610,7 @@ void WrapProcessor::setStateInformation(const void* bytes, int size)
             return;
     next.active = juce::jlimit(-1, slotCount - 1, xml->getIntAttribute("active", -1));
     next.matching = xml->getBoolAttribute("matching", true);
+    next.sidechain = xml->getBoolAttribute("sidechain");
     next.original = xml->getBoolAttribute("original");
     if (const auto* current = xml->getChildByName("Current"))
         if (!next.current.fromBase64Encoding(current->getAllSubText()))

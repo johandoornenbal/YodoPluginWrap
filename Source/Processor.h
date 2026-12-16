@@ -39,7 +39,7 @@ public:
     };
     struct View
     {
-        bool loaded, loading, matching, original, blind;
+        bool loaded, loading, matching, original, blind, sidechain, canSidechain;
         int active, learning, blindChoice, blindCount;
         float seconds;
         std::array<bool, slotCount> saved;
@@ -57,6 +57,7 @@ public:
     void finish();
     void toggleMatching();
     void toggleOriginal();
+    void toggleSidechain();
     void beginBlind();
     void chooseBlind(int);
     void reveal();
@@ -72,7 +73,7 @@ private:
         juce::MemoryBlock current;
         std::array<Slot, slotCount> slots;
         int active = -1;
-        bool matching = true, original = false;
+        bool matching = true, original = false, sidechain = false;
     };
     void loadSession(Session, bool restoring, unsigned restoreRevision = 0,
                      juce::MemoryBlock importedState = {}, int requestToken = 0);
@@ -92,13 +93,13 @@ private:
     Session session;
     std::optional<Session> pending, restoreOnLoad;
     unsigned loadRevision = 0, stateRevision = 0;
-    bool loading = false, prepared = false;
+    bool loading = false, prepared = false, sidechainAvailable = false;
     juce::String status;
     LoudnessMatch meter;
     int learning = -1, blindChoice = -1, blindCount = 0;
     std::array<int, slotCount> blindSlots {};
     int latency = 0, writePosition = 0, blockSize = 512;
     double sampleRate = 44100;
-    juce::AudioBuffer<float> delay, dry;
+    juce::AudioBuffer<float> delay, dry, sidechainScratch;
     juce::MidiBuffer hostedMidi;
 };

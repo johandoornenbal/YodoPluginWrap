@@ -50,9 +50,13 @@ You can also save a single effect as a REAPER `.RfxChain` file and drag that fil
 1. Install the updated VST3 and Lua scripts with `bash scripts/build-sign-install-mac.sh`. With the updated VST3 already installed, `--install-reaper-action` copies just the scripts.
 2. In REAPER, open **Actions → Show action list → New action → Load ReaScript** and select `Yodo Wrap FX In Place.lua` under `Scripts/YODO/PluginWrap` in REAPER’s resource folder. You can assign a shortcut in the Action List.
 3. Stop playback. Open the effect you want to wrap and run the action. If REAPER has no focused track FX, enter the track number and FX slot. Track **0** is the master and slot **1** is the first FX. Confirm the effect, track and slot shown in the dialog.
-4. The action loads the effect’s settings in the wrapper before replacing the original at the same position. It carries over bypass, wet mix and stereo pin mappings, then opens the wrapper. Use REAPER Undo to restore the original.
+4. The action loads the effect’s settings in the wrapper before replacing the original at the same position. It carries over bypass, wet mix, stereo pin mappings and a routed stereo sidechain, then opens the wrapper. Use REAPER Undo to restore the original.
 
-The action supports top-level stereo VST3 and Audio Unit effects in the main chain, including the master. Effects with active auxiliary pins, parameter envelopes or parameter modulation require a different routing or automation setup. The installed effect must be discoverable in the standard plug-in folders or by its recorded absolute path.
+The action supports top-level stereo VST3 and Audio Unit effects in the main chain, including the master. The action supports one stereo sidechain. Active auxiliary outputs, additional routed inputs, parameter envelopes and parameter modulation require a different setup. The installed effect must be discoverable in the standard plug-in folders or by its recorded absolute path.
+
+## Use a stereo sidechain
+
+When **Wrap FX In Place** finds a routed stereo sidechain, it enables **Stereo Sidechain** and copies the original input pin mappings. The track send stays in place. If you add the wrapper manually, enable **Stereo Sidechain** in its sidebar and route the key signal to the wrapper’s sidechain inputs, typically track channels **3/4** in REAPER. Set the hosted effect to use its external sidechain if it has an input selector. Changing the wrapper’s sidechain setting clears the LUFS readings so you can relearn them with the current routing.
 
 ## Blind comparison
 
@@ -74,7 +78,7 @@ The wrapper is removed only after REAPER reports that it loaded the chosen prese
 
 ## Compatibility
 
-The wrapper is delivered as an Apple Silicon VST3 and hosts stereo VST3 and AU audio effects. Hosted effects must accept a stereo input and output with auxiliary buses disabled. Instruments, sidechains, MIDI routing and automation of individual hosted parameters from the DAW are outside this version’s scope. Effects run in REAPER’s process and need to support being hosted inside another plugin. Some use separate windows or may not support embedding their custom editor. Effects without an editor get a generic parameter view. Audio Unit discovery uses the macOS Audio Component registry.
+The wrapper is delivered as an Apple Silicon VST3 and hosts stereo VST3 and AU audio effects. Hosted effects must accept a stereo main input and output. The wrapper can also forward one stereo auxiliary input. Instruments, MIDI routing and automation of individual hosted parameters from the DAW are outside this version’s scope. Effects run in REAPER’s process and need to support being hosted inside another plugin. Some use separate windows or may not support embedding their custom editor. Effects without an editor get a generic parameter view. Audio Unit discovery uses the macOS Audio Component registry.
 
 The hosted effect determines how it restores internal state and whether switching presets briefly interrupts audio. The wrapper reports the effect’s latency to REAPER.
 

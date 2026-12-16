@@ -48,20 +48,28 @@ local io_type, inputs, outputs = r.TrackFX_GetIOSize(track, fx)
 if io_type < 0 or inputs < 2 or outputs < 2 then
     return message("The effect must expose stereo input and output pins.")
 end
-local pins = {}
+local pins, sidechain_pins = {}, { {0, 2, 0, 0}, {0, 3, 0, 0} }
+local sidechain = false
+local channels = r.GetMediaTrackInfo_Value(track, "I_NCHAN")
+local lo_mask = (1 << math.min(32, channels)) - 1
+local hi_mask = (1 << math.max(0, math.min(32, channels - 32))) - 1
 for direction = 0, 1 do
     local count = direction == 0 and inputs or outputs
-    local channels = r.GetMediaTrackInfo_Value(track, "I_NCHAN")
-    local lo_mask = (1 << math.min(32, channels)) - 1
-    local hi_mask = (1 << math.max(0, math.min(32, channels - 32))) - 1
     for pin = 0, count - 1 do
         local low, high = r.TrackFX_GetPinMappings(track, fx, direction, pin)
+        local mapped = (low & lo_mask) ~= 0 or (high & hi_mask) ~= 0
         if pin < 2 then
             pins[#pins + 1] = { direction, pin, low, high }
-        elseif (low & lo_mask) ~= 0 or (high & hi_mask) ~= 0 then
-            return message("This FX uses extra audio pins. The wrapper supports stereo routing.")
+        elseif direction == 0 and pin < 4 then
+            sidechain_pins[pin - 1] = { direction, pin, low, high }
+            sidechain = sidechain or mapped
+        elseif mapped then
+            return message("This FX uses audio pins beyond one stereo sidechain.")
         end
     end
+end
+if sidechain then
+    for _, pin in ipairs(sidechain_pins) do pins[#pins + 1] = pin end
 end
 
 local _, track_name = r.GetTrackName(track)
@@ -73,7 +81,7 @@ if not source_guid or not ok then return message("Could not read the selected ef
 local request = os.tmpname()
 local file = io.open(request, "wb")
 if not file then return message("Could not create a temporary state file.") end
-local written = file:write(source_guid, "\n", chunk)
+local written = file:write(source_guid, "\n", sidechain and "stereo-sidechain\n" or "", chunk)
 local closed = file:close()
 if not written or not closed then
     os.remove(request)
@@ -117,6 +125,12 @@ local wrapper = r.TrackFX_AddByName(track, "VST3: YODO Plugin Wrap", false, -100
 if wrapper < 0 then return finish(false, "Install the YODO Plugin Wrap VST3 and rescan plugins.") end
 wrapper_guid = r.TrackFX_GetFXGUID(track, wrapper)
 r.TrackFX_SetEnabled(track, wrapper, false)
+if sidechain then
+    local _, wrapper_inputs = r.TrackFX_GetIOSize(track, wrapper)
+    if wrapper_inputs < 4 then
+        return finish(false, "Install the wrapper update with stereo sidechain inputs.")
+    end
+end
 local parameter
 for index = 0, r.TrackFX_GetNumParams(track, wrapper) - 1 do
     local _, param_name = r.TrackFX_GetParamName(track, wrapper, index, "")

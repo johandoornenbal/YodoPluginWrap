@@ -20,6 +20,7 @@ class Gain final : public juce::AudioPluginInstance
 {
 public:
     Gain() : AudioPluginInstance(BusesProperties().withInput("In", juce::AudioChannelSet::stereo(), true)
+                                                 .withInput("Key", juce::AudioChannelSet::stereo(), false)
                                                  .withOutput("Out", juce::AudioChannelSet::stereo(), true)) {}
     float gain = 1.0f;
 
@@ -36,7 +37,14 @@ public:
     void changeProgramName(int, const juce::String&) override {}
     void prepareToPlay(double, int) override {}
     void releaseResources() override {}
-    void processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer&) override { audio.applyGain(gain); }
+    void processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer&) override
+    {
+        auto output = getBusBuffer(audio, false, 0);
+        auto key = getBusBuffer(audio, true, 1);
+        output.applyGain(gain);
+        for (int channel = 0; channel < key.getNumChannels(); ++channel)
+            output.addFrom(channel, 0, key, channel, 0, audio.getNumSamples());
+    }
     void getStateInformation(juce::MemoryBlock& bytes) override { bytes.replaceAll(&gain, sizeof gain); }
     void setStateInformation(const void* bytes, int size) override
     {
@@ -261,6 +269,21 @@ private:
                 require(!reaperImport::readEffect(auChain, "{other}"), "Unrelated FX identity was accepted");
                 auto gain = std::dynamic_pointer_cast<Gain>(original.instance());
                 require(gain != nullptr, "Could not load gain fixture");
+                require(original.view().canSidechain && !original.view().sidechain,
+                        "A compatible hosted sidechain should start disabled");
+                original.toggleSidechain();
+                juce::AudioBuffer<float> keyedSignal(4, 600);
+                juce::MidiBuffer midi;
+                for (int channel = 0; channel < 4; ++channel)
+                    for (int sample = 0; sample < keyedSignal.getNumSamples(); ++sample)
+                        keyedSignal.setSample(channel, sample, channel == 3 ? 0.3f : (channel == 2 ? 0.2f : 0.1f));
+                original.processBlock(keyedSignal, midi);
+                require(std::abs(keyedSignal.getSample(0, 599) - 0.3f) < 0.001f
+                        && std::abs(keyedSignal.getSample(1, 599) - 0.4f) < 0.001f
+                        && keyedSignal.getSample(2, 599) == 0.2f
+                        && keyedSignal.getSample(3, 599) == 0.3f,
+                        "The wrapper should forward the stereo key without changing its input channels");
+                original.toggleSidechain();
                 original.save(0);
                 original.beginBlind();
                 require(!original.view().blind, "Blind comparison requires at least two slots");

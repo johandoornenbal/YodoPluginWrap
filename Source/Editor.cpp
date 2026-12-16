@@ -93,6 +93,7 @@ public:
         }
         configure(finish, "Finish Learning", [this] { wrap.finish(); });
         configure(match, "LUFS Match", [this] { wrap.toggleMatching(); });
+        configure(sidechain, "Stereo Sidechain", [this] { wrap.toggleSidechain(); refresh(); });
         configure(original, "Listen to Original", [this] { wrap.toggleOriginal(); });
         configure(blind, "Blind Compare", [this]
         {
@@ -116,8 +117,8 @@ public:
         empty.setJustificationType(juce::Justification::centred);
 
         setResizable(true, true);
-        setResizeLimits(600, 560, 3000, 2000);
-        setSize(1060, 620);
+        setResizeLimits(600, 600, 3000, 2000);
+        setSize(1060, 654);
         refresh();
         startTimerHz(15);
     }
@@ -175,6 +176,7 @@ public:
         levels.setBounds(sidebar.removeFromTop(31));
         layoutRow(sidebar, match);
         layoutRow(sidebar, original);
+        layoutRow(sidebar, sidechain);
         sidebar.removeFromTop(12);
         layoutRow(sidebar, blind);
         layoutRow(sidebar, exportPreset);
@@ -274,7 +276,7 @@ private:
 
         for (juce::Component* component : std::initializer_list<juce::Component*>{
                  &title, &browse, &folder, &trackFx, &importTarget, &finish, &levels,
-                 &match, &original, &blind, &exportPreset, &replace, &setAction, &status })
+                 &match, &original, &sidechain, &blind, &exportPreset, &replace, &setAction, &status })
             component->setVisible(!view.blind);
         if (view.blind && browser.isVisible())
             showBrowser(false);
@@ -288,6 +290,8 @@ private:
         importTarget.setEnabled(!view.loading && !view.blind);
         const bool ready = view.loaded && !view.loading;
         original.setEnabled(ready);
+        sidechain.setEnabled(ready && view.canSidechain && view.learning < 0);
+        sidechain.setToggleState(view.sidechain, juce::dontSendNotification);
         int savedCount = 0;
         juce::StringArray readings;
         for (int i = 0; i < WrapProcessor::slotCount; ++i)
@@ -710,7 +714,7 @@ private:
     std::vector<size_t> rows;
     juce::String nativeFormat, nativeName;
     juce::Label title, levels, status, empty;
-    juce::TextButton browse, folder, trackFx, finish, match, original, blind, exportPreset, replace, setAction, reveal;
+    juce::TextButton browse, folder, trackFx, finish, match, original, sidechain, blind, exportPreset, replace, setAction, reveal;
     std::array<juce::TextButton, WrapProcessor::slotCount> saveButtons, slotButtons, learnButtons, blindButtons;
 };
 }
