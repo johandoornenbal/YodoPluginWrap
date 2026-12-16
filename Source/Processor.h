@@ -28,6 +28,7 @@ public:
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override;
 
+    static constexpr int requestMax = 1048575;
     static constexpr int slotCount = 3;
 
     struct Slot
@@ -74,7 +75,8 @@ private:
         bool matching = true, original = false;
     };
     void loadSession(Session, bool restoring, unsigned restoreRevision = 0,
-                     juce::MemoryBlock importedState = {});
+                     juce::MemoryBlock importedState = {}, int requestToken = 0);
+    void checkWrapRequest();
     void timerCallback() override;
     void updateLatency();
     void process(juce::AudioBuffer<float>&, juce::MidiBuffer&, bool bypass);
@@ -83,6 +85,7 @@ private:
     void changed();
 
     ReaperActions reaperActions;
+    juce::AudioParameterInt* wrapRequestParameter = nullptr;
     std::shared_ptr<juce::AudioPluginFormatManager> manager;
     std::shared_ptr<int> lifetime = std::make_shared<int>(0);
     std::shared_ptr<juce::AudioPluginInstance> hosted;

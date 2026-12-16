@@ -18,6 +18,8 @@ public:
     bool canReadTracks() const;
     std::vector<TrackEffect> trackEffects() const;
     juce::String trackStateForEffect(const juce::String& guid) const;
+    juce::String wrapRequest(int token) const;
+    void wrapResult(int token, const juce::String& result) const;
     int lookup(const juce::String& command) const;
     bool run(int command, const juce::File& preset, const juce::String& effect) const;
 
@@ -26,6 +28,7 @@ private:
     {
         int (*lookup)(const char*) = nullptr;
         void (*run)(int, int) = nullptr;
+        const char* (*get)(const char*, const char*) = nullptr;
         void (*set)(const char*, const char*, const char*, bool) = nullptr;
         void (*erase)(const char*, const char*, bool) = nullptr;
 

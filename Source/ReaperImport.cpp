@@ -190,6 +190,51 @@ std::optional<Effect> readEffect(const juce::String& chunk, const juce::String& 
     return guid.isEmpty() && count == 1 ? result : std::nullopt;
 }
 
+std::optional<juce::PluginDescription> findInstalled(juce::AudioPluginFormatManager& manager, const Effect& source,
+                                                     const juce::File& extraFolder)
+{
+    for (auto* format : manager.getFormats())
+    {
+        if (format->getName() != source.format)
+            continue;
+        if (source.format == "AudioUnit")
+        {
+            if (!format->fileMightContainThisPluginType(source.identifier))
+                return {};
+            juce::PluginDescription description;
+            description.name = format->getNameOfPluginFromIdentifier(source.identifier);
+            description.pluginFormatName = source.format;
+            description.fileOrIdentifier = source.identifier;
+            return description;
+        }
+
+        auto paths = format->getDefaultLocationsToSearch();
+        if (extraFolder.isDirectory())
+            paths.add(extraFolder.getFullPathName());
+        auto found = format->searchPathsForPlugins(paths, true, true);
+        if (juce::File::isAbsolutePath(source.identifier) && juce::File(source.identifier).exists())
+            found.addIfNotAlreadyThere(source.identifier);
+        const auto filename = source.identifier.fromLastOccurrenceOf("/", false, false);
+        juce::OwnedArray<juce::PluginDescription> choices;
+        for (const auto& identifier : found)
+            if (juce::File(identifier).getFileName().equalsIgnoreCase(filename))
+                format->findAllTypesForFile(choices, identifier);
+
+        std::optional<juce::PluginDescription> match;
+        for (const auto* choice : choices)
+            if (!choice->isInstrument && choice->name != JucePlugin_Name
+                && (choices.size() == 1 || choice->name == source.name
+                    || choice->name + " (" + choice->manufacturerName + ")" == source.name))
+            {
+                if (match)
+                    return {};
+                match = *choice;
+            }
+        return match;
+    }
+    return {};
+}
+
 bool applyState(juce::AudioPluginInstance& plugin, const juce::MemoryBlock& bytes)
 {
     struct Import final : juce::ExtensionsVisitor

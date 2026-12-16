@@ -14,6 +14,7 @@ public:
 };
 
 constexpr Steinberg::TUID reaperHostId = INLINE_UID(0x79655E36, 0x77EE4267, 0xA573FEF7, 0x4912C27C);
+constexpr auto wrapSection = "YodoPluginWrap.WrapInPlace";
 constexpr auto section = "YodoPluginWrap.Replace";
 }
 
@@ -26,6 +27,7 @@ void ReaperActions::setIHostApplication(Steinberg::FUnknown* context)
         auto* host = static_cast<IReaperHostApplication*>(pointer);
         next.lookup = reinterpret_cast<decltype(next.lookup)>(host->getReaperApi("NamedCommandLookup"));
         next.run = reinterpret_cast<decltype(next.run)>(host->getReaperApi("Main_OnCommand"));
+        next.get = reinterpret_cast<decltype(next.get)>(host->getReaperApi("GetExtState"));
         next.set = reinterpret_cast<decltype(next.set)>(host->getReaperApi("SetExtState"));
         next.erase = reinterpret_cast<decltype(next.erase)>(host->getReaperApi("DeleteExtState"));
         next.countTracks = reinterpret_cast<decltype(next.countTracks)>(host->getReaperApi("CountTracks"));
@@ -52,6 +54,19 @@ ReaperActions::Api ReaperActions::getApi() const
 bool ReaperActions::available() const
 {
     return getApi().valid();
+}
+
+juce::String ReaperActions::wrapRequest(int token) const
+{
+    const auto host = getApi();
+    return host.get ? juce::String::fromUTF8(host.get(wrapSection, juce::String(token).toRawUTF8())) : juce::String{};
+}
+
+void ReaperActions::wrapResult(int token, const juce::String& result) const
+{
+    const auto host = getApi();
+    if (host.set && token > 0)
+        host.set(wrapSection, ("result" + juce::String(token)).toRawUTF8(), result.toRawUTF8(), false);
 }
 
 int ReaperActions::lookup(const juce::String& command) const

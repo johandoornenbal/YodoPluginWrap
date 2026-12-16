@@ -499,55 +499,11 @@ private:
     {
         if (!source)
             return importMessage("The source needs one supported AU or VST3 effect with readable settings.");
-        const auto formatName = source->format;
-        for (auto* format : wrap.formats().getFormats())
+        if (auto match = reaperImport::findInstalled(wrap.formats(), *source, lastVstFolder))
         {
-            if (format->getName() != formatName)
-                continue;
-            if (formatName == "AudioUnit")
-            {
-                juce::PluginDescription description;
-                description.name = format->getNameOfPluginFromIdentifier(source->identifier);
-                description.pluginFormatName = formatName;
-                description.fileOrIdentifier = source->identifier;
-                if (!format->fileMightContainThisPluginType(source->identifier))
-                    break;
-                showBrowser(false);
-                wrap.importEffect(description, std::move(source->state));
-                return;
-            }
-
-            auto paths = format->getDefaultLocationsToSearch();
-            if (lastVstFolder.isDirectory())
-                paths.add(lastVstFolder.getFullPathName());
-            auto found = format->searchPathsForPlugins(paths, true, true);
-            if (juce::File::isAbsolutePath(source->identifier) && juce::File(source->identifier).exists())
-                found.addIfNotAlreadyThere(source->identifier);
-            const auto filename = source->identifier.fromLastOccurrenceOf("/", false, false);
-            juce::OwnedArray<juce::PluginDescription> choices;
-            for (const auto& identifier : found)
-                if (juce::File(identifier).getFileName().equalsIgnoreCase(filename))
-                    format->findAllTypesForFile(choices, identifier);
-
-            const juce::PluginDescription* match = nullptr;
-            for (const auto* choice : choices)
-            {
-                if (choice->isInstrument || choice->name == JucePlugin_Name)
-                    continue;
-                if (choices.size() == 1 || choice->name == source->name
-                    || choice->name + " (" + choice->manufacturerName + ")" == source->name)
-                {
-                    if (match)
-                        return importMessage("More than one installed VST3 matches this effect.");
-                    match = choice;
-                }
-            }
-            if (match)
-            {
-                showBrowser(false);
-                wrap.importEffect(*match, std::move(source->state));
-                return;
-            }
+            showBrowser(false);
+            wrap.importEffect(*match, std::move(source->state));
+            return;
         }
         importMessage("The source effect is unavailable or cannot be identified uniquely.");
     }

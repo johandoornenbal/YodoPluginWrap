@@ -11,6 +11,9 @@ WrapProcessor::WrapProcessor()
                                      .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       manager(std::make_shared<juce::AudioPluginFormatManager>())
 {
+    wrapRequestParameter = new juce::AudioParameterInt(juce::ParameterID{"wrapRequest", 1},
+        "YODO Wrap Request", 0, requestMax, 0, juce::AudioParameterIntAttributes{}.withAutomatable(false));
+    addParameter(wrapRequestParameter);
     juce::addDefaultFormatsToManager(*manager);
     startTimerHz(20);
 }
@@ -178,7 +181,7 @@ void WrapProcessor::importEffect(const juce::PluginDescription& description, juc
     loadSession(std::move(next), false, 0, std::move(state));
 }
 
-void WrapProcessor::loadSession(Session next, bool restoring, unsigned restoreRevision, juce::MemoryBlock importedState)
+void WrapProcessor::loadSession(Session next, bool restoring, unsigned restoreRevision, juce::MemoryBlock importedState, int requestToken)
 {
     const juce::ScopedLock lock(getCallbackLock());
     if (restoring && restoreRevision != stateRevision)
@@ -226,11 +229,11 @@ void WrapProcessor::loadSession(Session next, bool restoring, unsigned restoreRe
     auto formatsInUse = manager;
     const auto description = next.description;
     manager->createPluginInstanceAsync(description, sampleRate, blockSize,
-        [this, alive, formatsInUse, request, next = std::move(next), restoring, importedState = std::move(importedState)](
+        [this, alive, formatsInUse, request, next = std::move(next), restoring, importedState = std::move(importedState), requestToken](
             std::unique_ptr<juce::AudioPluginInstance> plugin, const juce::String& error) mutable
         {
             juce::MessageManager::callAsync(
-                [this, alive, request, next = std::move(next), restoring, importedState = std::move(importedState),
+                [this, alive, request, next = std::move(next), restoring, importedState = std::move(importedState), requestToken,
                  plugin = std::shared_ptr<juce::AudioPluginInstance>(std::move(plugin)), error]() mutable
                 {
                     if (alive.expired())
@@ -238,6 +241,12 @@ void WrapProcessor::loadSession(Session next, bool restoring, unsigned restoreRe
                     const juce::ScopedLock callbackLock(getCallbackLock());
                     if (request != loadRevision || pending)
                         return;
+                    bool imported = false;
+                    const juce::ScopeGuard report { [&]
+                    {
+                        if (requestToken > 0)
+                            reaperActions.wrapResult(requestToken, imported ? juce::String("ok") : status);
+                    } };
                     loading = false;
                     if (!plugin)
                     {
@@ -280,6 +289,7 @@ void WrapProcessor::loadSession(Session next, bool restoring, unsigned restoreRe
                     updateLatency();
                     delay.clear();
                     status = session.description.name;
+                    imported = true;
                     changed();
                 });
         });
@@ -440,8 +450,45 @@ juce::MemoryBlock WrapProcessor::exportAudioUnitPreset() const
     return preset;
 }
 
+void WrapProcessor::checkWrapRequest()
+{
+    const int token = wrapRequestParameter->get();
+    if (token == 0)
+        return;
+    const auto path = reaperActions.wrapRequest(token);
+    wrapRequestParameter->setValueNotifyingHost(0.f);
+    if (!juce::File::isAbsolutePath(path))
+        return;
+
+    const juce::File request(path);
+    auto stream = request.createInputStream();
+    if (!stream || request.getSize() > 64 * 1024 * 1024)
+    {
+        reaperActions.wrapResult(token, "Could not read the source FX state.");
+        return;
+    }
+
+    const auto guid = stream->readNextLine().trim();
+    auto source = reaperImport::readEffect(stream->readEntireStreamAsString(), guid);
+    if (!source || guid.isEmpty())
+    {
+        reaperActions.wrapResult(token, "The source FX state could not be decoded.");
+        return;
+    }
+    const auto match = reaperImport::findInstalled(*manager, *source);
+    if (!match)
+    {
+        reaperActions.wrapResult(token, "Could not locate a unique installed copy of the source effect.");
+        return;
+    }
+    Session next;
+    next.description = *match;
+    loadSession(std::move(next), false, 0, std::move(source->state), token);
+}
+
 void WrapProcessor::timerCallback()
 {
+    checkWrapRequest();
     const juce::ScopedLock lock(getCallbackLock());
     if (pending)
     {

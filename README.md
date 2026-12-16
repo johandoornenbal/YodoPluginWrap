@@ -45,6 +45,15 @@ You can also save a single effect as a REAPER `.RfxChain` file and drag that fil
 4. With **LUFS Match** on, the wrapper turns down each measured slot to the quietest measured slot’s level, by up to 24 dB. Unmeasured slots play at their original level. Re-saving a slot clears its old reading. If you edit a recalled slot in the hosted editor, save and learn it again before comparing.
 5. **Listen to Original** passes the wrapper input, aligned to the hosted effect’s reported latency, for a quick check.
 
+## Wrap an existing FX in place in REAPER
+
+1. Install the updated VST3 and Lua scripts with `bash scripts/build-sign-install-mac.sh`. With the updated VST3 already installed, `--install-reaper-action` copies just the scripts.
+2. In REAPER, open **Actions → Show action list → New action → Load ReaScript** and select `Yodo Wrap FX In Place.lua` under `Scripts/YODO/PluginWrap` in REAPER’s resource folder. You can assign a shortcut in the Action List.
+3. Stop playback. Open the effect you want to wrap and run the action. If REAPER has no focused track FX, enter the track number and FX slot. Track **0** is the master and slot **1** is the first FX. Confirm the effect, track and slot shown in the dialog.
+4. The action loads the effect’s settings in the wrapper before replacing the original at the same position. It carries over bypass, wet mix and stereo pin mappings, then opens the wrapper. Use REAPER Undo to restore the original.
+
+The action supports top-level stereo VST3 and Audio Unit effects in the main chain, including the master. Effects with active auxiliary pins, parameter envelopes or parameter modulation require a different routing or automation setup. The installed effect must be discoverable in the standard plug-in folders or by its recorded absolute path.
+
 ## Blind comparison
 
 Save at least two slots, then click **Blind Compare**. The plugin editor and sidebar disappear. Each new session randomly assigns the saved slots to the numbered choices, with each slot appearing once. Any saved pair (A/B, A/C or B/C) uses **1** and **2**. With all three slots saved, **3** also appears. The mapping stays fixed while you switch between the numbers. **Reveal** restores the interface and highlights the slot you were hearing. Close any separate windows opened by the hosted effect before starting a blind trial.

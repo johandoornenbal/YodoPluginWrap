@@ -18,8 +18,8 @@ Builds and tests an arm64 VST3, ad-hoc signs it, then installs to:
 
 Requires macOS on Apple Silicon (M1 and later), Xcode Command Line
 Tools, and CMake 3.22+. Install-only mode needs only the downloaded VST3 bundle.
-The installer also copies the replacement action to REAPER's Scripts folder.
---install-reaper-action copies just the Lua action without rebuilding the plugin.
+The installer also copies the wrap-in-place and replacement actions to REAPER's Scripts folder.
+--install-reaper-action copies just the Lua actions without rebuilding the plugin.
 Optional: YODO_WRAP_BUILD_DIR and YODO_WRAP_INSTALL_DIR override the build and
 plugin directories. REAPER_RESOURCE_PATH overrides the REAPER resource folder.
 Close your DAW before installing; restart it or rescan plugins afterwards.
@@ -34,11 +34,13 @@ fi
 [[ "$(uname -s)" == "Darwin" ]] || { echo "This script requires macOS." >&2; exit 1; }
 reaper_resource="${REAPER_RESOURCE_PATH:-$HOME/Library/Application Support/REAPER}"
 install_reaper_action() {
-    local action_name="Yodo Replace Wrapper with VST3.lua"
+    local action_name
     local actions_dir="$reaper_resource/Scripts/YODO/PluginWrap"
     install -d "$actions_dir"
-    install -m 644 "$script_dir/$action_name" "$actions_dir/$action_name"
-    printf 'Installed REAPER action: %s\n' "$actions_dir/$action_name"
+    for action_name in "Yodo Wrap FX In Place.lua" "Yodo Replace Wrapper with VST3.lua"; do
+        install -m 644 "$script_dir/$action_name" "$actions_dir/$action_name"
+        printf 'Installed REAPER action: %s\n' "$actions_dir/$action_name"
+    done
     printf 'First use: Actions > Show action list > New action > Load ReaScript, then select that file.\n'
 }
 
